@@ -805,64 +805,45 @@ router.post('/sync-offline', protect, async (req, res, next) => {
 });
 
 /* ── DELETE /api/invoices/:id ────────────────────────────────── */
+// C7 (Stage 0, S0-1): invoices are financial records and are never deleted through the API, by
+// any role. Nothing changes on any attempt: the invoice, stock, stock movements and the customer's
+// balance and purchases stay exactly as they were. Every attempt on an existing invoice is recorded
+// once, best effort and outside any transaction (ADR-0001 §12.5), and then:
+//   * admins and managers, and a cashier deleting their own invoice: 405 INVOICE_DELETE_DISABLED;
+//   * a cashier deleting another employee's invoice: the same 404 as an invoice that does not
+//     exist, so the response reveals nothing about it (C15a). The refusal is still recorded, but
+//     the response does not wait for that write, so its timing matches a missing invoice too.
+// An invoice that does not exist keeps its 404 and records nothing.
+const INVOICE_DELETE_DISABLED_MESSAGE = 'Invoice deletion is disabled. Invoices are kept as permanent financial records.';
+const INVOICE_NOT_FOUND = { success: false, message: 'Invoice not found.' };
+
 router.delete('/:id', protect, async (req, res, next) => {
-  const session = await mongoose.startSession();
-  session.startTransaction();
   try {
-    const { shouldReverseCustomerPurchases, subtractCurrency } = await invoiceCalculations;
-    const invoice = await Invoice.findById(req.params.id).session(session);
-    if (!invoice) {
-      await session.abortTransaction();
-      return res.status(404).json({ success: false, message: 'Invoice not found.' });
+    const invoice = await Invoice.findById(req.params.id).select('invoiceNumber soldBy').lean();
+    if (!invoice) return res.status(404).json(INVOICE_NOT_FOUND);
+
+    const refusal = {
+      user: req.user,
+      action: 'INVOICE_DELETE_REFUSED',
+      entity: 'Invoice',
+      entityId: invoice._id,
+      details: { invoiceNumber: invoice.invoiceNumber },
+      req
+    };
+    if (isCashier(req.user) && !soldByUser(invoice, req.user)) {
+      // Started, not awaited. log() never throws or rejects (S0-5a); the catch only guards the
+      // server against an unhandled rejection if that ever changes.
+      log(refusal).catch(() => {});
+      return res.status(404).json(INVOICE_NOT_FOUND);
     }
-
-    if (invoice.customer && invoice.balanceDue > 0) {
-      await session.abortTransaction();
-      return res.status(409).json({
-        success: false,
-        message: 'Invoices with an outstanding balance cannot be deleted because customer repayments are not allocated per invoice.'
-      });
-    }
-
-    // Restore stock for each line item
-    for (const item of invoice.items) {
-      const product = await Product.findById(item.product).session(session);
-      if (product) {
-        const before = product.quantity;
-        product.quantity += item.quantity;
-        await product.save({ session });
-        await StockMovement.create([{
-          product:     item.product,
-          type:        'return',
-          quantity:    item.quantity,
-          before,
-          after:       product.quantity,
-          reference:   invoice.invoiceNumber,
-          note:        `Invoice deleted – stock restored`,
-          performedBy: req.user._id
-        }], { session });
-      }
-    }
-
-    if (invoice.customer && shouldReverseCustomerPurchases(invoice)) {
-      const customer = await Customer.findById(invoice.customer).session(session);
-      if (customer) {
-        customer.totalPurchases = subtractCurrency(customer.totalPurchases || 0, invoice.grandTotal);
-        await customer.save({ session });
-      }
-    }
-
-    await Invoice.findByIdAndDelete(req.params.id, { session });
-    await session.commitTransaction();
-
-    await log({ user: req.user, action: 'INVOICE_DELETE', entity: 'Invoice', entityId: invoice._id, details: { invoiceNumber: invoice.invoiceNumber }, req });
-    res.json({ success: true, message: 'Invoice deleted and stock restored.' });
-  } catch (err) {
-    await session.abortTransaction();
-    next(err);
-  } finally {
-    session.endSession();
-  }
+    await log(refusal);
+    res.set('Allow', 'GET, HEAD');
+    return res.status(405).json({
+      success: false,
+      message: INVOICE_DELETE_DISABLED_MESSAGE,
+      code: 'INVOICE_DELETE_DISABLED'
+    });
+  } catch (err) { next(err); }
 });
 
 module.exports = router;

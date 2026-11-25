@@ -46,10 +46,12 @@ test('C14 a recursive source scan finds 33 literal audit actions, all on the lis
     ['app.js', 'config', 'middleware', 'models', 'routes', 'scripts', 'server.js', 'services', 'utils']);
 
   // The complete inventory of audit actions written (or queried) as string literals.
+  // Changed at S0-1 (C7): invoice deletion is refused, so INVOICE_DELETE_REFUSED replaces
+  // INVOICE_DELETE here, and the count stays 33.
   assert.deepEqual([...actions.keys()].sort(), [
     'CASHBOOK_CLOSING_APPROVE', 'CASHBOOK_CLOSING_SUBMIT', 'CASHBOOK_CREATE',
     'CUSTOMER_CREATE', 'CUSTOMER_DELETE', 'CUSTOMER_UPDATE', 'EXPENSE_CREATE', 'EXPENSE_DELETE',
-    'INVITATION_CREATED', 'INVITATION_DELETED', 'INVITATION_RESENT', 'INVOICE_CREATE', 'INVOICE_DELETE',
+    'INVITATION_CREATED', 'INVITATION_DELETED', 'INVITATION_RESENT', 'INVOICE_CREATE', 'INVOICE_DELETE_REFUSED',
     'LOGIN', 'LOGIN_FAILED', 'LOGOUT', 'OFFLINE_CONFLICT_APPROVE', 'OFFLINE_CONFLICT_REJECT',
     'PRODUCT_CREATE', 'PRODUCT_DELETE', 'PRODUCT_UPDATE',
     'PURCHASE_ORDER_CREATE', 'PURCHASE_ORDER_DELETE', 'PURCHASE_ORDER_ORDERED',
@@ -63,10 +65,12 @@ test('C14 a recursive source scan finds 33 literal audit actions, all on the lis
   assert.deepEqual([...actions.keys()].filter(action => !allowed.includes(action)).sort(), []);
   assert.equal(allowed.length, 39);
   // CHANGES at S0-7: STOCK_ADJUST starts being written by the stock-adjustment endpoint.
-  // CHANGES at S0-5b-backend: EXCHANGE_RATE_UPDATE starts being written; the other four new
-  // actions leave this list in the later Stage 0 commits that write them.
+  // CHANGES at S0-5b-backend: EXCHANGE_RATE_UPDATE starts being written; the other new actions
+  // leave this list in the later Stage 0 commits that write them.
+  // Changed at S0-1 (C7): INVOICE_DELETE_REFUSED is now written and has left this list.
+  // INVOICE_DELETE is no longer written, but stays on the approved list for historical entries.
   assert.deepEqual(allowed.filter(action => !actions.has(action)), [
-    'STOCK_ADJUST', 'INVOICE_DELETE_REFUSED', 'CUSTOMER_UPDATE_REJECTED',
+    'INVOICE_DELETE', 'STOCK_ADJUST', 'CUSTOMER_UPDATE_REJECTED',
     'CUSTOMER_PAYMENT_RECORD', 'CUSTOMER_PAYMENT_REVERSE', 'EXCHANGE_RATE_UPDATE'
   ]);
 

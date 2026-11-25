@@ -35,7 +35,25 @@ const saleState = async ({ invoice, product, customer }) => {
 const auditUsers = async (invoice, action) =>
   (await m.AuditLog.find({ action, entityId: invoice._id }).sort({ _id: 1 }).lean()).map(entry => String(entry.user));
 
-test('C7 staff can hard-delete a paid invoice today: stock returns, purchases reverse, the offline ID cannot be re-sent and the number is reissued (changes at S0-1 and S0-6)', async () => {
+// Polls until the invoice has an audit entry with this action, for an entry the response does not
+// wait for. Bounded: after about 5 seconds it returns, and the caller's assertion reports the
+// missing entry. Test clocks freeze Date, so the deadline uses performance.now(); setTimeout is
+// not mocked.
+const waitForAuditEntry = async (invoice, action, { timeoutMs = 5000, intervalMs = 20 } = {}) => {
+  const deadline = performance.now() + timeoutMs;
+  while (!(await m.AuditLog.exists({ action, entityId: invoice._id })) && performance.now() < deadline) {
+    await new Promise(resolve => { setTimeout(resolve, intervalMs); });
+  }
+};
+
+// The refusal every role receives since S0-1 (C7).
+const DELETE_DISABLED = {
+  success: false,
+  message: 'Invoice deletion is disabled. Invoices are kept as permanent financial records.',
+  code: 'INVOICE_DELETE_DISABLED'
+};
+
+test('C7 staff cannot delete a paid invoice: 405 INVOICE_DELETE_DISABLED, everything is preserved and the refusal is audited; the offline sale re-sends as a duplicate and its number is not reused (changed at S0-1; numbering changes at S0-6)', async () => {
   const product = await fx.seedProduct({ price: 20, quantity: 10 });
   const customer = await fx.seedCustomer();
   const sale = fx.posSale({ lines: [{ product, quantity: 4 }], customer });
@@ -53,37 +71,37 @@ test('C7 staff can hard-delete a paid invoice today: stock returns, purchases re
   const res = await fx.api(users.staff).delete(`/api/invoices/${invoice._id}`);
   const after = await saleState({ invoice, product, customer });
 
-  // CHANGES at S0-1: the assertions from here to the re-send check become
-  //   status 405 with code INVOICE_DELETE_DISABLED;
-  //   assert.deepEqual(after, before): invoice kept, stock 6, only the sale movement (no return
-  //   movement), customer balance and purchases unchanged;
-  //   auditUsers(invoice, 'INVOICE_DELETE_REFUSED') is [staff id] and auditUsers(invoice, 'INVOICE_DELETE') is [].
-  assert.deepEqual([res.status, res.body.message], [200, 'Invoice deleted and stock restored.']);
-  assert.deepEqual(after, {
-    invoiceExists: false,
-    stock: 10,
-    movements: [...before.movements, ['return', 4, 6, 10, invoice.invoiceNumber]],
-    customer: { creditBalance: 0, totalPurchases: 0 }
-  });
-  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), [String(users.staff._id)]);
-  assert.deepEqual((await m.AuditLog.findOne({ action: 'INVOICE_DELETE', entityId: invoice._id }).lean()).details,
-    { invoiceNumber: invoice.invoiceNumber });
-  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), []);
+  // Changed at S0-1 (before: 200 "Invoice deleted and stock restored.", the invoice removed, stock
+  // back to 10 with a return movement, purchases reversed and one INVOICE_DELETE entry).
+  // 405 INVOICE_DELETE_DISABLED: invoice kept, stock 6, only the sale movement (no return movement),
+  // customer balance and purchases unchanged, one refusal entry and no deletion entry.
+  assert.deepEqual([res.status, res.body], [405, DELETE_DISABLED]);
+  assert.equal(res.headers.allow, 'GET, HEAD');
+  assert.deepEqual(after, before);
+  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), [String(users.staff._id)]);
+  const refusal = await m.AuditLog.findOne({ action: 'INVOICE_DELETE_REFUSED', entityId: invoice._id }).lean();
+  assert.deepEqual([refusal.entity, refusal.details], ['Invoice', { invoiceNumber: invoice.invoiceNumber }]);
+  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), []);
 
-  // The consumed offline decision outlives the invoice, so the same sale cannot be re-sent.
-  // CHANGES at S0-1: the invoice is kept, so re-sending returns 200 duplicate with the original invoice.
+  // Changed at S0-1 (before: 409 "The offline price decision was already consumed without a matching
+  // invoice.", because the consumed decision outlived the deleted invoice). The invoice is kept, so
+  // re-sending the same offline sale returns 200 duplicate with the original invoice and repeats no effect.
   const resend = await fx.api(users.staff).post('/api/invoices', sale);
-  assert.deepEqual([resend.status, resend.body.message],
-    [409, 'The offline price decision was already consumed without a matching invoice.']);
+  assert.deepEqual([resend.status, resend.body.duplicate, resend.body.data._id, resend.body.data.invoiceNumber],
+    [200, true, invoice._id, invoice.invoiceNumber]);
+  assert.equal(await m.Invoice.countDocuments({ offlineId: sale.offlineId }), 1);
+  assert.deepEqual(await saleState({ invoice, product, customer }), before);
 
-  // Count-based numbering hands the deleted (latest) number to the next sale.
-  // CHANGES at S0-1 and S0-6: the invoice is kept and numbers are never reused.
+  // Changed at S0-1 (before: count-based numbering handed the deleted, latest number to the next
+  // sale). The invoice is kept, so its number is never handed out again.
+  // CHANGES at S0-6: an atomic shop/year counter replaces the count-based number.
   const next = await fx.api(users.staff).post('/api/invoices', fx.posSale({ lines: [{ product, quantity: 1 }] }));
   assert.equal(next.status, 201);
-  assert.equal(next.body.data.invoiceNumber, invoice.invoiceNumber);
+  assert.notEqual(next.body.data.invoiceNumber, invoice.invoiceNumber);
+  assert.equal(await m.Invoice.countDocuments({ invoiceNumber: invoice.invoiceNumber }), 1);
 });
 
-test('C8 an invoice with a customer balance due is refused with 409 for admin, manager and staff, and everything is preserved (changes at S0-1)', async () => {
+test('C8 an invoice with a customer balance due cannot be deleted by admin, manager or staff: 405 INVOICE_DELETE_DISABLED for each, one refusal entry per attempt, and everything is preserved (changed at S0-1)', async () => {
   const product = await fx.seedProduct({ price: 30, quantity: 10 });
   const customer = await fx.seedCustomer();
   const created = await fx.api(users.staff).post('/api/invoices',
@@ -100,20 +118,22 @@ test('C8 an invoice with a customer balance due is refused with 409 for admin, m
   for (const role of ['admin', 'manager', 'staff']) {
     const before = await saleState({ invoice, product, customer });
     const res = await fx.api(users[role]).delete(`/api/invoices/${invoice._id}`);
-    // CHANGES at S0-1: 405 with code INVOICE_DELETE_DISABLED for every role, whatever the balance.
-    assert.equal(res.status, 409, role);
-    assert.equal(res.body.message,
-      'Invoices with an outstanding balance cannot be deleted because customer repayments are not allocated per invoice.', role);
+    // Changed at S0-1 (before: 409 "Invoices with an outstanding balance cannot be deleted because
+    // customer repayments are not allocated per invoice."): 405 INVOICE_DELETE_DISABLED for every
+    // role, whatever the balance.
+    assert.deepEqual([res.status, res.body], [405, DELETE_DISABLED], role);
+    assert.equal(res.headers.allow, 'GET, HEAD', role);
     // Stays after S0-1: invoice, stock, the sale movement (no return movement) and the customer's
     // balance and purchases are exactly as they were immediately before the attempt.
     assert.deepEqual(await saleState({ invoice, product, customer }), before, role);
   }
   assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), []);
-  // CHANGES at S0-1: one refusal entry per attempt, oldest first: [admin id, manager id, staff id].
-  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), []);
+  // Changed at S0-1 (before: no entry): one refusal entry per attempt, oldest first.
+  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'),
+    [String(users.admin._id), String(users.manager._id), String(users.staff._id)]);
 });
 
-test('C21 admin, manager and staff can each hard-delete a paid invoice today; after S0-1 each gets 405 and everything is preserved', async () => {
+test('C21 admin, manager and staff cannot delete a paid invoice: each gets 405 INVOICE_DELETE_DISABLED, everything is preserved and each refusal is audited once (changed at S0-1)', async () => {
   for (const role of ['admin', 'manager', 'staff']) {
     const product = await fx.seedProduct({ price: 10, quantity: 5 });
     const customer = await fx.seedCustomer();
@@ -131,22 +151,47 @@ test('C21 admin, manager and staff can each hard-delete a paid invoice today; af
     const res = await fx.api(users[role]).delete(`/api/invoices/${invoice._id}`);
     const after = await saleState({ invoice, product, customer });
 
-    // CHANGES at S0-1: the assertions from here to the end of the loop become
-    //   status 405 with code INVOICE_DELETE_DISABLED;
-    //   assert.deepEqual(after, before): invoice kept, stock 3, only the sale movement (no return
-    //   movement), customer balance and purchases unchanged;
-    //   auditUsers(invoice, 'INVOICE_DELETE_REFUSED') is [this role's user id] and
-    //   auditUsers(invoice, 'INVOICE_DELETE') is [].
-    assert.equal(res.status, 200, role);
-    assert.deepEqual(after, {
-      invoiceExists: false,
-      stock: 5,
-      movements: [...before.movements, ['return', 2, 3, 5, invoice.invoiceNumber]],
-      customer: { creditBalance: 0, totalPurchases: 0 }
-    }, role);
-    assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), [String(users[role]._id)], role);
-    assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), [], role);
+    // Changed at S0-1 (before: 200, the invoice removed, stock back to 5 with a return movement,
+    // purchases reversed and one INVOICE_DELETE entry). 405 INVOICE_DELETE_DISABLED: invoice kept,
+    // stock 3, only the sale movement (no return movement), customer balance and purchases
+    // unchanged, one refusal entry for this role's user and no deletion entry.
+    assert.deepEqual([res.status, res.body], [405, DELETE_DISABLED], role);
+    assert.equal(res.headers.allow, 'GET, HEAD', role);
+    assert.deepEqual(after, before, role);
+    assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), [String(users[role]._id)], role);
+    assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), [], role);
   }
+});
+
+test('C21b deleting an invoice that does not exist keeps 404 and records nothing; a cashier deleting another employee\'s invoice gets the same 404, while the attempt is recorded internally (S0-1, C15a)', async () => {
+  const refusalsBefore = await m.AuditLog.countDocuments({ action: 'INVOICE_DELETE_REFUSED' });
+  for (const role of ['admin', 'manager', 'staff']) {
+    const missing = fx.objectId();
+    const res = await fx.api(users[role]).delete(`/api/invoices/${missing}`);
+    assert.deepEqual([res.status, res.body], [404, { success: false, message: 'Invoice not found.' }], role);
+    assert.equal(await m.AuditLog.countDocuments({ entityId: missing }), 0, role);
+  }
+  assert.equal(await m.AuditLog.countDocuments({ action: 'INVOICE_DELETE_REFUSED' }), refusalsBefore);
+
+  // An invoice the admin sold: to a cashier it does not exist (C15a), so the deletion attempt gets
+  // exactly the not-found response, with no Allow header and nothing about the invoice. It changes
+  // nothing, and the refusal is still recorded internally; the response does not wait for that
+  // write, so the test polls for the entry.
+  const product = await fx.seedProduct({ price: 10, quantity: 5 });
+  const customer = await fx.seedCustomer();
+  const created = await fx.api(users.admin).post('/api/invoices', fx.posSale({ lines: [{ product, quantity: 1 }], customer }));
+  assert.equal(created.status, 201);
+  const invoice = created.body.data;
+  const before = await saleState({ invoice, product, customer });
+  const res = await fx.api(users.staff).delete(`/api/invoices/${invoice._id}`);
+  assert.deepEqual([res.status, res.body], [404, { success: false, message: 'Invoice not found.' }]);
+  assert.equal(Object.hasOwn(res.headers, 'allow'), false);
+  const body = JSON.stringify(res.body);
+  assert.ok(!body.includes(invoice._id) && !body.includes(invoice.invoiceNumber));
+  await waitForAuditEntry(invoice, 'INVOICE_DELETE_REFUSED');
+  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE_REFUSED'), [String(users.staff._id)]);
+  assert.deepEqual(await auditUsers(invoice, 'INVOICE_DELETE'), []);
+  assert.deepEqual(await saleState({ invoice, product, customer }), before);
 });
 
 test('C10 a manager\'s product edit writes the submitted quantity as absolute stock, so an old form value restores sold units (changes at S0-7)', async () => {
