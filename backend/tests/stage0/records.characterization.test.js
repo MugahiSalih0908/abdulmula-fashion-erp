@@ -187,7 +187,15 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
   //  * once an admin records a genuine positive cost, the product can be sold and its sales carry it.
   const manager = fx.api(users.manager);
   const admin = fx.api(users.admin);
-  const line = res => [res.status, res.body.data?.items?.[0]?.costKnown, res.body.data?.items?.[0]?.unitCost];
+  // The sale's status and its stored cost snapshot. Changed by C15a: the staff response no longer
+  // carries the snapshot (before, it was read from the response), so it is read from the stored
+  // invoice, and the response is checked to carry none.
+  const line = async res => {
+    const responseLine = res.body.data?.items?.[0] || {};
+    assert.deepEqual(['unitCost', 'costKnown'].filter(field => Object.hasOwn(responseLine, field)), []);
+    const stored = res.body.data?._id ? await m.Invoice.findById(res.body.data._id).lean() : null;
+    return [res.status, stored?.items?.[0]?.costKnown, stored?.items?.[0]?.unitCost];
+  };
   // One sale attempt, with the invoice count, the product's stock quantity and its stock-movement
   // count captured immediately before and immediately after.
   const attemptSale = async product => {
@@ -227,7 +235,7 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
     [entered, [201, true, 9]]
   ]) {
     const { res, before, after } = await attemptSale(product);
-    assert.deepEqual(line(res), expectedLine, product.name);
+    assert.deepEqual(await line(res), expectedLine, product.name);
     assert.deepEqual(after, oneSale(before), product.name);
   }
   const summary = (await admin.get('/api/reports/summary')).body.data;
@@ -238,7 +246,7 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
   // with no partial effect (assert.deepEqual(after, before)).
   assert.equal((await manager.put(`/api/products/${entered._id}`, { costPrice: 12 })).status, 200);
   const editedSale = await attemptSale(entered);
-  assert.deepEqual(line(editedSale.res), [201, true, 12]);
+  assert.deepEqual(await line(editedSale.res), [201, true, 12]);
   assert.deepEqual(editedSale.after, oneSale(editedSale.before));
 
   // Stays: a zero is never a known cost, even when an admin enters it.
@@ -246,14 +254,14 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
   // rejected with no partial effect (assert.deepEqual(after, before)).
   assert.equal((await admin.put(`/api/products/${zero._id}`, { costPrice: 0 })).status, 200);
   const zeroSale = await attemptSale(zero);
-  assert.deepEqual(line(zeroSale.res), [201, false, undefined]);
+  assert.deepEqual(await line(zeroSale.res), [201, false, undefined]);
   assert.deepEqual(zeroSale.after, oneSale(zeroSale.before));
 
   // Stays: an admin explicitly records a genuine cost of 11 on the uncosted product, and its next sale
   // carries 11 with the normal effects. CHANGES at S0-4 (T-5): this admin step is what makes it sellable.
   assert.equal((await admin.put(`/api/products/${missing._id}`, { costPrice: 11 })).status, 200);
   const verifiedSale = await attemptSale(missing);
-  assert.deepEqual(line(verifiedSale.res), [201, true, 11]);
+  assert.deepEqual(await line(verifiedSale.res), [201, true, 11]);
   assert.deepEqual(verifiedSale.after, oneSale(verifiedSale.before));
 
   // A manager then tries to change the admin-recorded cost. Today the change is accepted, the stored
@@ -264,7 +272,7 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
   assert.deepEqual([overwrite.status, overwrite.body.data.costPrice], [200, 5]);
   assert.equal((await m.Product.findById(missing._id)).costPrice, 5);
   const afterOverwrite = await attemptSale(missing);
-  assert.deepEqual(line(afterOverwrite.res), [201, true, 5]);
+  assert.deepEqual(await line(afterOverwrite.res), [201, true, 5]);
   assert.deepEqual(afterOverwrite.after, oneSale(afterOverwrite.before));
 
   // Stays: nothing else is generated. The zero-cost product still has costPrice 0, and earlier sales

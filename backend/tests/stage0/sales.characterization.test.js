@@ -36,8 +36,11 @@ test('C1 staff cash sale with an offline ID: 201, stock reduced, one movement, o
     [invoice.grandTotal, invoice.amountPaid, invoice.balanceDue, invoice.paymentStatus, invoice.soldBy],
     [37.5, 37.5, 0, 'paid', String(users.staff._id)]
   );
-  // Cost snapshot from the server product record. CHANGES at S0-4: not returned to staff.
-  assert.deepEqual([invoice.items[0].unitCost, invoice.items[0].costKnown], [8, true]);
+  // Cost snapshot from the server product record, stored on the invoice line. Changed by C15a: it
+  // is no longer returned to staff (before: unitCost 8 and costKnown true in this response).
+  const stored = await m.Invoice.findById(invoice._id).lean();
+  assert.deepEqual([stored.items[0].unitCost, stored.items[0].costKnown], [8, true]);
+  assert.deepEqual(['unitCost', 'costKnown'].filter(field => Object.hasOwn(invoice.items[0], field)), []);
   assert.equal((await m.Product.findById(product._id)).quantity, 7);
   const movements = await m.StockMovement.find({ product: product._id }).lean();
   assert.deepEqual(movements.map(x => [x.type, x.quantity, x.before, x.after, x.reference]),

@@ -7,6 +7,7 @@ const Invoice  = require('../models/Invoice');
 const { protect, authorize } = require('../middleware/auth');
 const { log }  = require('../utils/auditLogger');
 const { getPaginationOptions, escapeRegExp } = require('../utils/queryPagination');
+const { invoicesForUser, scopeInvoicesToCashier } = require('../utils/cashierAccess');
 
 router.get('/', protect, async (req, res, next) => {
   try {
@@ -86,8 +87,11 @@ router.get('/:id', protect, async (req, res, next) => {
     const customer = await Customer.findOne({ _id: req.params.id, isDeleted: false });
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found.' });
 
-    const invoices = await Invoice.find({ customer: req.params.id }).sort({ date: -1 }).limit(20);
-    res.json({ success: true, data: customer, invoices });
+    // C15a: a cashier sees only the invoices that cashier sold to this customer, without line costs.
+    const invoices = await Invoice.find(scopeInvoicesToCashier(req.user, { customer: req.params.id }))
+      .sort({ date: -1 })
+      .limit(20);
+    res.json({ success: true, data: customer, invoices: invoicesForUser(invoices, req.user) });
   } catch (err) { next(err); }
 });
 

@@ -185,6 +185,7 @@ module.exports = {
   api,
   app: () => state.app,
   collectionExists,
+  createUser,
   createUsers,
   findFrontendReferences,
   loadRoute,

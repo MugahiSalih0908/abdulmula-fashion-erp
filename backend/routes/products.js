@@ -7,10 +7,16 @@ const StockMovement = require('../models/StockMovement');
 const { protect, authorize } = require('../middleware/auth');
 const { log } = require('../utils/auditLogger');
 const { validateProductPayload } = require('../utils/productValidation');
+const { CASHIER_PRODUCT_EXCLUSION, isCashier } = require('../utils/cashierAccess');
+
+// The paginated management list. C15a: a cashier's list omits costPrice and supplier.
+const MANAGEMENT_LIST_FIELDS = 'name sku barcode price costPrice quantity category description size color imageUrl lowStockThreshold supplier';
+const CASHIER_LIST_FIELDS = 'name sku barcode price quantity category description size color imageUrl lowStockThreshold';
 
 // GET – all authenticated users (staff need product list for POS)
 router.get('/', protect, async (req, res, next) => {
   try {
+    const cashier = isCashier(req.user);
     const { search, category, lowStock, outOfStock, healthyStock, page = 1, limit = 500 } = req.query;
     const filter = { isDeleted: false };
     if (search) filter.$text = { $search: search };
@@ -40,7 +46,9 @@ router.get('/', protect, async (req, res, next) => {
       .limit(pageSize);
 
     if (paginationRequested) {
-      findQuery.select('name sku barcode price costPrice quantity category description size color imageUrl lowStockThreshold supplier');
+      findQuery.select(cashier ? CASHIER_LIST_FIELDS : MANAGEMENT_LIST_FIELDS);
+    } else if (cashier) {
+      findQuery.select(CASHIER_PRODUCT_EXCLUSION); // C15a: no cost price or supplier link
     } else {
       findQuery.populate('supplier', 'name');
     }
@@ -71,14 +79,17 @@ router.get('/', protect, async (req, res, next) => {
                 outOfStockCount: {
                   $sum: { $cond: [{ $eq: [{ $ifNull: ['$quantity', 0] }, 0] }, 1, 0] }
                 },
-                inventoryCostValue: {
-                  $sum: {
-                    $multiply: [
-                      { $ifNull: ['$costPrice', 0] },
-                      { $ifNull: ['$quantity', 0] }
-                    ]
+                // C15a: the inventory value at cost is never computed for a cashier.
+                ...(cashier ? {} : {
+                  inventoryCostValue: {
+                    $sum: {
+                      $multiply: [
+                        { $ifNull: ['$costPrice', 0] },
+                        { $ifNull: ['$quantity', 0] }
+                      ]
+                    }
                   }
-                }
+                })
               }
             }
           ])
@@ -99,7 +110,7 @@ router.get('/', protect, async (req, res, next) => {
           unitsOnHand: 0,
           lowStockCount: 0,
           outOfStockCount: 0,
-          inventoryCostValue: 0
+          ...(cashier ? {} : { inventoryCostValue: 0 })
         }
       })
     });
@@ -108,7 +119,9 @@ router.get('/', protect, async (req, res, next) => {
 
 router.get('/barcode/:barcode', protect, async (req, res, next) => {
   try {
-    const product = await Product.findOne({ barcode: req.params.barcode, isDeleted: false });
+    const query = Product.findOne({ barcode: req.params.barcode, isDeleted: false });
+    if (isCashier(req.user)) query.select(CASHIER_PRODUCT_EXCLUSION); // C15a
+    const product = await query;
     if (!product) return res.status(404).json({ success: false, message: 'No product found for this barcode.' });
     res.json({ success: true, data: product });
   } catch (err) { next(err); }
@@ -116,7 +129,10 @@ router.get('/barcode/:barcode', protect, async (req, res, next) => {
 
 router.get('/:id', protect, async (req, res, next) => {
   try {
-    const product = await Product.findOne({ _id: req.params.id, isDeleted: false }).populate('supplier','name phone');
+    const query = Product.findOne({ _id: req.params.id, isDeleted: false });
+    if (isCashier(req.user)) query.select(CASHIER_PRODUCT_EXCLUSION); // C15a
+    else query.populate('supplier','name phone');
+    const product = await query;
     if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
     res.json({ success: true, data: product });
   } catch (err) { next(err); }

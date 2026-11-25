@@ -13,7 +13,18 @@ const OfflineConflictDecision = require('../models/OfflineConflictDecision');
 const { protect, authorize } = require('../middleware/auth');
 const { log }       = require('../utils/auditLogger');
 const { buildLineCostSnapshot } = require('../utils/costSnapshot');
+const {
+  invoiceForUser,
+  invoicesForUser,
+  isCashier,
+  scopeInvoicesToCashier,
+  soldByUser
+} = require('../utils/cashierAccess');
 const invoiceCalculations = import('../../shared/invoiceCalculations.mjs');
+
+// C15a: the refusal a cashier receives when an offline ID belongs to another user's invoice. It
+// names nothing about that invoice.
+const OTHER_USER_SALE_MESSAGE = 'This sale may already be recorded. Ask a manager to verify it before retrying.';
 const {
   assertApprovedPayloadMatchesOriginal,
   assertApprovedItemsMatch,
@@ -38,6 +49,20 @@ router.post('/', protect, async (req, res, next) => {
   session.startTransaction();
   let requestedOfflineId;
   let incomingFingerprint;
+
+  // Every invoice this route returns goes through here (C15a). A cashier receives no line costs,
+  // and a duplicate that another user recorded, including one found after a concurrent retry,
+  // is refused without any of its data. Admin and manager responses are unchanged.
+  const sendInvoice = (status, invoice, { duplicate = false } = {}) => {
+    if (duplicate && isCashier(req.user) && !soldByUser(invoice, req.user)) {
+      return res.status(409).json({ success: false, message: OTHER_USER_SALE_MESSAGE });
+    }
+    return res.status(status).json({
+      success: true,
+      data: invoiceForUser(invoice, req.user),
+      ...(duplicate ? { duplicate: true } : {})
+    });
+  };
 
   try {
     const {
@@ -89,7 +114,7 @@ router.post('/', protect, async (req, res, next) => {
     if (existingInvoice) {
       await session.abortTransaction();
       const { invoice } = payloadIdentityResponse(existingInvoice, incomingFingerprint);
-      return res.status(200).json({ success: true, data: invoice, duplicate: true });
+      return sendInvoice(200, invoice, { duplicate: true });
     }
 
     if (offlineId && (await findOfflineIdRecords(
@@ -380,12 +405,12 @@ router.post('/', protect, async (req, res, next) => {
 
     if (result.duplicate) {
       await session.abortTransaction();
-      return res.status(200).json({ success: true, data: result.invoice, duplicate: true });
+      return sendInvoice(200, result.invoice, { duplicate: true });
     }
 
     await session.commitTransaction();
 
-    res.status(201).json({ success: true, data: result.invoice });
+    sendInvoice(201, result.invoice);
 
   } catch (err) {
     if (session.inTransaction()) await session.abortTransaction();
@@ -398,7 +423,7 @@ router.post('/', protect, async (req, res, next) => {
         const [existing] = await findOfflineIdRecords(Invoice, 'offlineId', requestedOfflineId);
         if (existing) {
           payloadIdentityResponse(existing, incomingFingerprint);
-          return res.status(200).json({ success: true, data: existing, duplicate: true });
+          return sendInvoice(200, existing, { duplicate: true });
         }
       } catch (lookupError) {
         return next(lookupError);
@@ -415,7 +440,7 @@ router.post('/', protect, async (req, res, next) => {
         const [existing] = await findOfflineIdRecords(Invoice, 'offlineId', requestedOfflineId);
         if (existing) {
           payloadIdentityResponse(existing, incomingFingerprint);
-          return res.status(200).json({ success: true, data: existing, duplicate: true });
+          return sendInvoice(200, existing, { duplicate: true });
         }
       } catch (lookupError) {
         return next(lookupError);
@@ -717,23 +742,25 @@ router.get('/', protect, async (req, res, next) => {
     if (paymentMethod && paymentMethod !== 'all') filter.paymentMethod = paymentMethod;
     if (paymentStatus && paymentStatus !== 'all') filter.paymentStatus = paymentStatus;
 
+    // C15a: a cashier's list, total and revenue cover only that cashier's own sales.
+    const scoped = scopeInvoicesToCashier(req.user, filter);
     const skip = (parseInt(page) - 1) * parseInt(limit);
     const [invoices, total, revenue] = await Promise.all([
-      Invoice.find(filter)
+      Invoice.find(scoped)
              .populate('customer', 'name phone')
              .sort({ date: -1 })
              .skip(skip)
              .limit(parseInt(limit)),
-      Invoice.countDocuments(filter),
+      Invoice.countDocuments(scoped),
       Invoice.aggregate([
-        { $match: filter },
+        { $match: scoped },
         { $group: { _id: null, total: { $sum: '$grandTotal' } } }
       ])
     ]);
 
     res.json({
       success: true,
-      data:    invoices,
+      data:    invoicesForUser(invoices, req.user),
       total,
       totalRevenue: revenue[0]?.total || 0,
       page: parseInt(page)
@@ -744,11 +771,12 @@ router.get('/', protect, async (req, res, next) => {
 /* ── GET /api/invoices/:id ───────────────────────────────────── */
 router.get('/:id', protect, async (req, res, next) => {
   try {
-    const invoice = await Invoice.findById(req.params.id)
+    // C15a: another employee's invoice is "not found" for a cashier.
+    const invoice = await Invoice.findOne(scopeInvoicesToCashier(req.user, { _id: req.params.id }))
                                  .populate('customer', 'name phone')
                                  .populate('soldBy', 'name');
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found.' });
-    res.json({ success: true, data: invoice });
+    res.json({ success: true, data: invoiceForUser(invoice, req.user) });
   } catch (err) { next(err); }
 });
 

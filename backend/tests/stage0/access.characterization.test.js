@@ -30,7 +30,10 @@ test.before(async () => {
   const order = await fx.api(users.admin).post('/api/purchase-orders',
     { supplierId: String(supplier._id), items: [{ productId: String(product._id), quantity: 4, unitCost: 7 }] });
   for (const res of [staffSale, adminSale, expense, order]) assert.equal(res.status, 201);
-  data = { product, lowStock, customer, supplier, adminInvoiceId: adminSale.body.data._id, orderId: order.body.data._id };
+  data = {
+    product, lowStock, customer, supplier,
+    staffInvoiceId: staffSale.body.data._id, adminInvoiceId: adminSale.body.data._id, orderId: order.body.data._id
+  };
 });
 test.after(fx.stopSuite);
 
@@ -101,27 +104,53 @@ test('C14 a recursive source scan finds 33 literal audit actions, all on the lis
   assert.ok(!messages.some(text => text.includes('"event":"audit.')));
 });
 
-test('C15a staff receive cost prices, invoice unit costs, inventory value at cost, other cashiers\' sales and revenue as "profit" (changes at S0-4)', async () => {
+test('C15a staff receive no product cost prices, supplier links, inventory value at cost or invoice line costs, and only their own sales (changed by C15a; the 7-day window changes at S0-4)', async () => {
   const staff = fx.api(users.staff);
   const productId = String(data.product._id);
+  const noProductCost = product => !Object.hasOwn(product, 'costPrice') && !Object.hasOwn(product, 'supplier');
+  const noLineCost = invoice => invoice.items.length > 0 &&
+    invoice.items.every(line => !Object.hasOwn(line, 'unitCost') && !Object.hasOwn(line, 'costKnown'));
 
-  // CHANGES at S0-4: none of these cost fields reach staff, and cashiers see only their own sales
-  // from the last 7 days.
-  assert.equal((await staff.get('/api/products')).body.data.find(p => p._id === productId).costPrice, 8);
-  assert.equal((await staff.get('/api/products?page=1&limit=50')).body.summary.inventoryCostValue, await inventoryCostValue());
-  assert.equal((await staff.get(`/api/products/${productId}`)).body.data.costPrice, 8);
-  assert.equal((await staff.get('/api/products/barcode/STAGE0-0001')).body.data.costPrice, 8);
+  // Changed by C15a (before: costPrice 8 on every product read, and the inventory value at cost in
+  // the summary). No cost price, supplier link or inventory value at cost reaches staff.
+  const legacy = (await staff.get('/api/products')).body.data;
+  assert.ok(legacy.some(p => p._id === productId) && legacy.every(noProductCost));
+  const paged = (await staff.get('/api/products?page=1&limit=50')).body;
+  assert.ok(paged.data.some(p => p._id === productId) && paged.data.every(noProductCost));
+  assert.equal(Object.hasOwn(paged.summary, 'inventoryCostValue'), false);
+  assert.ok(noProductCost((await staff.get(`/api/products/${productId}`)).body.data));
+  assert.ok(noProductCost((await staff.get('/api/products/barcode/STAGE0-0001')).body.data));
 
-  const adminInvoice = (await staff.get('/api/invoices')).body.data.find(i => i._id === data.adminInvoiceId);
-  assert.equal(adminInvoice.soldBy, String(users.admin._id));
-  assert.deepEqual([adminInvoice.items[0].unitCost, adminInvoice.items[0].costKnown], [8, true]);
-  assert.equal((await staff.get(`/api/invoices/${data.adminInvoiceId}`)).body.data.items[0].unitCost, 8);
-  assert.equal((await staff.get(`/api/customers/${data.customer._id}`)).body.invoices[0].items[0].unitCost, 8);
+  // Changed by C15a (before: staff listed and opened the admin's invoice, with unit costs 8, and saw
+  // it in the customer's history). Staff see only their own sales, without line costs.
+  // CHANGES at S0-4: and only those from the last 7 days.
+  const invoices = (await staff.get('/api/invoices')).body;
+  assert.deepEqual([invoices.data.map(i => i._id), invoices.total, invoices.totalRevenue], [[data.staffInvoiceId], 1, 25]);
+  assert.ok(invoices.data.every(noLineCost));
+  assert.equal((await staff.get(`/api/invoices/${data.adminInvoiceId}`)).status, 404);
+  assert.ok(noLineCost((await staff.get(`/api/invoices/${data.staffInvoiceId}`)).body.data));
+  const customerInvoices = (await staff.get(`/api/customers/${data.customer._id}`)).body.invoices;
+  assert.deepEqual(customerInvoices.map(i => i._id), [data.staffInvoiceId]);
+  assert.ok(customerInvoices.every(noLineCost));
 
+  // Changed by C15a (before: shop-wide revenue reported as "profit", the admin's invoice with unit
+  // costs, and low-stock cost prices). The dashboard covers only the cashier's sales, with no profit.
   const dashboard = (await staff.get('/api/dashboard')).body.data;
-  assert.equal(dashboard.stats.profit, dashboard.stats.totalRevenue); // staff: expenses are not subtracted
-  assert.ok(dashboard.recentInvoices.every(invoice => invoice.items.every(line => line.unitCost === 8)));
-  assert.equal(dashboard.lowStock.find(p => p._id === String(data.lowStock._id)).costPrice, 6);
+  assert.equal(Object.hasOwn(dashboard.stats, 'profit'), false);
+  assert.deepEqual([dashboard.stats.totalRevenue, dashboard.stats.totalSalesCount], [25, 1]);
+  assert.deepEqual(dashboard.recentInvoices.map(i => i._id), [data.staffInvoiceId]);
+  assert.ok(dashboard.recentInvoices.every(noLineCost));
+  assert.ok(dashboard.lowStock.some(p => p._id === String(data.lowStock._id)) && dashboard.lowStock.every(noProductCost));
+
+  // Unchanged: managers and admins still receive these figures.
+  for (const role of ['manager', 'admin']) {
+    const client = fx.api(users[role]);
+    assert.equal((await client.get('/api/products')).body.data.find(p => p._id === productId).costPrice, 8, role);
+    assert.equal((await client.get('/api/products?page=1&limit=50')).body.summary.inventoryCostValue, await inventoryCostValue(), role);
+    const adminInvoice = (await client.get(`/api/invoices/${data.adminInvoiceId}`)).body.data;
+    assert.deepEqual([adminInvoice.items[0].unitCost, adminInvoice.items[0].costKnown], [8, true], role);
+    assert.equal((await client.get('/api/invoices')).body.total, 2, role);
+  }
 });
 
 test('C15b managers and admins receive gross profit, cost of goods, inventory at cost, supplier debt and purchase unit costs (manager view changes at S0-4)', async () => {
