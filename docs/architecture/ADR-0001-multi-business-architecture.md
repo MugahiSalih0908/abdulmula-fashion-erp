@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Accepted for planning. Implementation is approved change by change: every Stage 0 commit needs the owner's approval of its exact diff. Amendment 1 (§12, the S0-5 decisions of 23–24 November 2026) was accepted by the owner on 24 November 2026 as the approved S0-5 architecture and implementation plan. It authorizes the plan only (§12). |
+| Status | Accepted for planning. Implementation is approved change by change: every Stage 0 commit needs the owner's approval of its exact diff. Amendment 1 (§12, the S0-5 decisions of 23–24 November 2026) was accepted by the owner on 24 November 2026 as the approved S0-5 architecture and implementation plan. It authorizes the plan only (§12). Amendment 2 (§13, 26 November 2026) records the S0-3 customer-repayment and cash-closing implementation. Amendment 2 is accepted: the owner accepted it on 26 November 2026 (§13.10). |
 | Decision date | 23 November 2026 |
 | Decided by | Business and platform owner |
 | Applies to | Abdulmula Fashion ERP: backend API, PWA/POS frontend and offline sales |
@@ -194,6 +194,7 @@ Each later commit adds these tests in the same commit, and updates the character
 - The capacity figures are planning estimates until load tests confirm them.
 - The test harness runs an in-memory MongoDB 8.0.38 replica set. Production behaviour can differ from local test results, so a passing local test is not a production verification.
 - Amendment 1 records the S0-5 rollout, offline-database and rollback risks in §12.17.
+- Amendment 2 records the S0-3 risks in §13.8.
 
 ## 11. References
 
@@ -204,6 +205,8 @@ Each later commit adds these tests in the same commit, and updates the character
 - MongoDB Node.js driver 6.20.0, `lib/sessions.js` and `lib/operations/execute_operation.js`: commit retries, the general retry loop and transaction error labels (§12.4); `lib/error.js`: the error labels the driver defines (§12.5).
 - `cors` 2.8.6, `lib/index.js`: passes the CORS check's error object to the error handler unchanged (§12.7).
 - Dexie 3.2.7, `dist/dexie.js`: how the offline database is opened and versioned (§12.13).
+- `backend/tests/stage0/cashbook.characterization.test.js` (C13–C13t), `backend/tests/stage0/records.characterization.test.js` (C12–C12g) and `frontend/src/pages/cashClosingPreview.test.mjs`: the S0-3 tests (§13.9).
+- Mongoose 8.24.10, `lib/mongoose.js`: `autoCreate` is on by default, so a model creates its collection at start-up unless it turns that off (§13.6).
 
 ## 12. Amendment 1 (24 November 2026): S0-5 audit, transactions and request identities
 
@@ -1031,3 +1034,331 @@ These are requirements on later work, recorded so they aren't lost. None of them
 - Still open, each until the point in the "Decide before" column of §12.18: O-3, O-4, O-5, the provisioning and costs under O-6, and O-9.
 
 This amendment records decisions and test requirements. It doesn't replace the approval of each implementation diff.
+
+## 13. Amendment 2 (26 November 2026): S0-3 customer repayments and cash-closing reconciliation
+
+| | |
+|---|---|
+| Status | Accepted by the owner on 26 November 2026. It records implementation already committed locally on branch `stabilization/cashier-access-2026-11-25` in commits `e486f4d` and `8bda08b`, neither of them pushed. Acceptance records these rules as the S0-3 implementation. It doesn't authorize pushing, merging, deployment, production collection creation, migrations or hosting changes, and each of these still needs separate approval. |
+| Records | The customer repayment ledger (`e486f4d`) and the cash-closing reconciliation with its per-day cash-day guard (`8bda08b`), built to the owner's S0-3 task requirements of 25–26 November 2026 |
+| Decided by | Business and platform owner (requirements and acceptance) |
+| Applies to | Stage 0 change S0-3: `POST /api/customers/:id/payments`, `POST /api/cashbook/close`, `GET /api/cashbook/today`, the `CustomerPayment`, `CashDayGuard` and `CashClosing` models, and the cash-closing page |
+| Does not authorize | Creating a production collection or index, deployment, merging, data migration, or any Render, Vercel, Atlas or environment-variable change |
+
+### 13.1 Scope and affected provisions
+
+**Implemented, not planned.** Unlike Amendment 1, this amendment records work that exists at the baseline, commit `8bda08b`. It doesn't complete S0-3: the items in §13.7 are still open.
+
+This amendment changes only these provisions:
+
+1. **Status row at the top of this ADR:** adds a pointer to this amendment and its status.
+2. **§10, risks:** adds a pointer to the S0-3 risks in §13.8.
+3. **§11, references:** adds the S0-3 tests and Mongoose's `autoCreate` default.
+
+It reads these provisions as follows, without changing their text:
+
+- **§6.1 item 3 (S0-3):** the atomic ledger, unique request IDs, refused overpayments, auditing, cash repayments in expected cash and the separate reporting of non-cash repayments are implemented (§13.2–§13.5). Admin-only reversals are not (§13.7).
+- **§6.2, expenses on closed or approved days:** not implemented (§13.7).
+- **§6.3, cash closing:** `totalSales` is unchanged. Cash repayments now count in `expectedCash`. Counting only the amount actually paid for a Cash invoice (S0-D) is not implemented (§13.7).
+- **§6.3 and §12.3, commit order:** the commits made so far differ from the planned order. On this branch they are, oldest first: `225f4e4` (characterization tests), `62367d9` (Amendment 1), `1751584` (S0-5a), `2314162` (CI summary), `ad8f9af` (cashiers see only their own sales, part of S0-4), `44bb96a` (S0-1), `e8061e4` (S0-2, customer updates), `e486f4d` and `8bda08b` (S0-3). S0-5b-backend, S0-5b-frontend, S0-5c, S0-6, S0-7 and S0-8 are not committed, and S0-2 and S0-4 are only partly committed (C17 and C23 still record today's behaviour). The order of the remaining commits is the owner's decision.
+- **§12.10, cashbook close:** S0-3 already runs the close in `runTransaction()` with `recordAudit()` (§13.5). S0-5b-backend still adds the request ID, the date checks (D16, D19, D23) and the transactional approval, and must keep the S0-3 totals and guard write.
+- **§12.15, C13:** "from S0-5b-backend inside the closing transaction" happened at S0-3 instead. The `CASHBOOK_CLOSING_SUBMIT` count stays 1.
+- **§12.19, S0-3 request IDs:** answered in §13.2. The repayment ledger uses its own `_id` as the request ID and doesn't reuse `RequestRecord`.
+
+Every other provision stays in force, including AD-18 (§4), D12 (§12.2) and the security and data-preservation rules (§8).
+
+### 13.2 A. Customer repayment ledger
+
+Commit `e486f4d`; `cashDate` and the cash-day guard write were added by `8bda08b`.
+
+**Route.** `POST /api/customers/:id/payments`, open to every signed-in role, as the old route was. The old `POST /api/customers/:id/pay` (no ledger or audit entry, silent over-reduction, `"Infinity"` accepted) is removed and returns 404. No frontend code called it.
+
+**Body.** Exactly `{ clientRequestId, amount, paymentMethod, reference, note }`, the last two optional. Any other field, including `date` and `creditBalance`, gets 400, so a payment can't be backdated or set a balance. A request with a malformed customer ID, or a body that fails one of the checks below, gets 400 with its own message before any database read, and nothing is written. Every later outcome and its status is in the outcome table below.
+
+| Field | Rule |
+|---|---|
+| `clientRequestId` | A string of 8–100 characters from `[A-Za-z0-9_-]`, the §12.8 format |
+| `amount` | A JSON number above zero and exact to the cent by the shared `addCurrency()`. Numeric strings, `null`, booleans, sub-cent amounts and amounts outside the supported range are refused. |
+| `paymentMethod` | `Cash`, `Mobile Transfer` or `Bank Transfer`. Required, and never assumed. |
+| `reference`, `note` | Optional text, trimmed, at most 100 and 300 characters |
+
+**Ledger.** `backend/models/CustomerPayment.js`, collection `customerpayments`, one document per repayment: `_id` (the request ID, a String), `customer`, `customerName`, `amount`, `paymentMethod`, `reference`, `note`, `balanceBefore`, `balanceAfter`, `status` (only `recorded` exists today), `recordedBy`, `recordedByName`, `date`, `cashDate` (Cash only, §13.3) and timestamps. Uniqueness comes only from MongoDB's default `_id` index (D12). No route updates or deletes an entry.
+
+**Request IDs (answers §12.19 for S0-3).** The ledger's `_id` is the request ID, so `RequestRecord` isn't used and no fingerprint hash is stored. A repeat is compared field by field:
+
+- the same customer, recording user, amount, method, reference and note: 200 with `duplicate: true` and the recorded payment;
+- anything else: 409 "This request ID was already used for a different payment."
+
+The repeat check runs before every state check, so a retry after the day was closed still receives the recorded payment.
+
+**Processing order,** inside one `runTransaction()` (§12.4) after the format checks:
+
+1. the repeat check;
+2. the customer exists and isn't deleted, otherwise 404 "Customer not found.";
+3. the amount is at most the balance, compared in cents, otherwise 409 `CUSTOMER_OVERPAYMENT`; a balance never goes below zero;
+4. for Cash, the cash-day rules (§13.3);
+5. the balance update, the cash-day guard write (§13.4), the ledger entry and `CUSTOMER_PAYMENT_RECORD` through `recordAudit()`.
+
+The audit details are `paymentId`, `amount`, `paymentMethod`, `balanceBefore` and `balanceAfter`. Balances use `addCurrency()` and `subtractCurrency()` from the unchanged shared module (principle 4).
+
+**Outcomes, in the order they are decided.**
+
+- Only row 1 is an input-validation error.
+- Rows 2–5 are non-recording outcomes of a well-formed request, and must not be described as input-validation errors:
+  - Row 2 is either a successful idempotent replay (200) or the refusal of a request ID already used for a different payment (409).
+  - Rows 3–5 are business-rule refusals (404 or 409).
+
+  Each returns from the transaction before any write, so its transaction commits no write.
+- Rows 7–10 follow `runTransaction()` (§12.4, §13.4).
+
+| Row | Outcome | Status and body | Committed by this request |
+|---|---|---|---|
+| 1 | A malformed customer ID, or a body that fails the checks above | 400, with the failed check's message, before any database read | No database write, and guard creation doesn't run. A request that passes these checks always triggers the pre-transaction guard upsert (§13.4), even when a later row refuses it. |
+| 2 | The request ID is already recorded | 200 with `duplicate: true` and the recorded payment, when the customer, recording user and details match; otherwise 409 "This request ID was already used for a different payment." | No financial or transactional write. The pre-transaction guard record may have been created, but its revision isn't incremented. |
+| 3 | Unknown or deleted customer | 404 "Customer not found." | No financial or transactional write. The pre-transaction guard record may have been created, but its revision isn't incremented. |
+| 4 | Overpayment | 409 `CUSTOMER_OVERPAYMENT` | No financial or transactional write. The pre-transaction guard record may have been created, but its revision isn't incremented. |
+| 5 | A Cash repayment on a day that can't take it | 409 `CASHBOOK_NOT_OPEN`, `CASHBOOK_DAY_CLOSED` or `CASHBOOK_CLOSING_SUBMITTED` (§13.3) | No financial or transactional write. The pre-transaction guard record may have been created, but its revision isn't incremented. |
+| 6 | Recorded | 201 with the ledger entry, the customer's new balance and the audit entry's ID | The balance update, the guard increment, the ledger entry and `CUSTOMER_PAYMENT_RECORD`, together |
+| 7 | The audit write fails | The generic 500 (D9), when the transaction aborts | Nothing (MR-5) |
+| 8 | Transaction attempts run out | 503 "The system is busy. Please try again." | Nothing: the last attempt aborted |
+| 9 | The commit result is still unknown after the last commit call | 503 "This change could not be confirmed. Check before trying again." | Unknown: everything in row 6, or nothing. Resend with the same `clientRequestId` (§13.4). |
+| 10 | Another request with the same ID inserted its entry first, and the reread outside the transaction finds none | 503 "This payment could not be confirmed. Check the customer's balance before trying again." When the reread finds the entry, the response is row 2's instead. | Nothing. The other request's outcome is unconfirmed. |
+
+**Concurrency.** Concurrent payments on one customer conflict on the customer document and are retried with a fresh balance, so together they can never overpay. A duplicate-key error on the ledger `_id` aborts the transaction, and the entry is read again outside it, as in §12.8 (row 10).
+
+### 13.3 B. Cash and non-cash accounting
+
+Commit `8bda08b`.
+
+**Expected cash.** `expectedCash` = opening cash + the `grandTotal` of Cash invoices + cash customer repayments − all recorded expenses − cash supplier payments, in that order. Mobile and bank repayments are never part of it. Each repayment total is the sum of ledger amounts rounded to the cent with `addCurrency()`. The other terms keep their existing arithmetic, so a day without repayments gives exactly the previous figure. S0-D (§6.3) is still open.
+
+| Total | Ledger entries counted | Day |
+|---|---|---|
+| `customerCashRepayments` | `paymentMethod` `Cash`, `status` `recorded` | `cashDate`: the UTC date against which the repayment was checked |
+| `customerMobileRepayments` | `Mobile Transfer`, `recorded` | `date` within the UTC day: from 00:00:00.000Z up to, but not including, the next day's 00:00:00.000Z |
+| `customerBankRepayments` | `Bank Transfer`, `recorded` | As for mobile |
+
+- Each repayment counts in exactly one total and on exactly one day. An entry with any other status (the planned reversal) never counts.
+- For a successfully recorded new repayment, the ledger entry's `date`, its `cashDate` (Cash only) and the guarded day (§13.4) come from the same instant. It is captured once per request, after the format checks and before the transaction. The transaction's internal retries keep that instant, so the three agree even when a retry runs after midnight.
+- An idempotent replay (§13.2 row 2) is a later HTTP request with its own instant. Its pre-transaction guard upsert may create an empty guard record for the replay's current UTC day. It returns the original ledger entry, doesn't change that entry and doesn't increment the replay day's guard revision.
+
+**Cash-day rules for Cash repayments.** These are the rules for cash supplier payments in `routes/purchaseOrders.js`, which S0-3 doesn't change:
+
+| Day state | Response |
+|---|---|
+| No cashbook for today | 409 `CASHBOOK_NOT_OPEN` |
+| The cashbook is closed | 409 `CASHBOOK_DAY_CLOSED` |
+| A closing awaits approval or is approved | 409 `CASHBOOK_CLOSING_SUBMITTED` |
+
+- For each refusal, no customer balance, repayment ledger, payment audit or closing is written; the pre-transaction guard upsert may still create an empty guard record.
+- A closing marked `disputed`, which no current route sets, doesn't block, as for supplier payments.
+- Only admins and managers can open the cashbook, so a cashier's cash repayment waits until the day is opened (§13.7).
+
+**Mobile and bank repayments** are never refused for the day's state: they are recorded on an unopened day, an open day, a day whose closing awaits approval and an approved day. A repayment recorded after the day's closing never changes the stored closing or its audit entry; the live totals show it.
+
+**Guard writes by outcome** (`ensureCashDayGuard()` before the transaction, `bumpCashDayGuard()` inside it, §13.4):
+
+| Request | Guard record | `cashRevision` | Committed |
+|---|---|---|---|
+| A successful new repayment | Ensured before its transaction | Incremented inside its transaction | The balance change, the ledger entry and `CUSTOMER_PAYMENT_RECORD`, with the increment |
+| A rejected business request: a repayment or a closing refused by a state check (404 or 409) | May be created, empty, before the transaction | Not incremented | No financial record: no customer balance, repayment ledger, payment audit or closing |
+| A confirmed abort: an audit-write failure or other error (500), attempts run out (503 "The system is busy"), or a duplicate request ID with no entry on reread (503, §13.2 row 10) | May exist, created before the transaction | Not incremented | Nothing (§13.4) |
+| An unknown commit result (503 "This change could not be confirmed") | Exists | May be incremented | Everything a successful request commits, or nothing; the server can't tell which (§13.4) |
+| A matching request-ID replay (200 duplicate, §13.2 row 2) | May be created, empty, for the HTTP request's current UTC day, before the transaction | Not incremented | No financial or transactional write. The original ledger entry is returned unchanged. |
+| A conflicting reuse of an existing request ID (409, §13.2 row 2) | May be created, empty, for the HTTP request's current UTC day, before the transaction | Not incremented | No financial or transactional write. No payment ledger entry is created or changed. |
+| A closing submission | Ensured before its transaction | Incremented inside its transaction | The closing and `CASHBOOK_CLOSING_SUBMIT`, with the increment |
+
+A request refused by the format checks (400) stops before the guard is ensured.
+
+**Frontend.** `frontend/src/pages/cashClosingCalculations.mjs` provides two functions:
+
+- `expectedClosingCash()`: the server's terms, in the server's order;
+- `toFiniteAmount()`: a missing, non-numeric, non-finite or unconvertible value, and -0, count as 0.
+
+`CashClosingPage.jsx` uses them for the "Expected cash" card and the close-day form. "Customer cash repayments" appears inside the expected-cash breakdown. "Customer mobile repayments" and "Customer bank repayments" appear in a separate card, marked as reported only. No other screen changed.
+
+### 13.4 C. Cash-day guard
+
+Commit `8bda08b`.
+
+**Problem.** Snapshot isolation stops two transactions from both committing only when they write the same document. Without a shared write, a closing and a repayment could both commit with the closing missing the repayment, and a cash repayment could enter a day whose closing was being submitted. The S0-3 code comments and test titles call this finding A1. It is unrelated to test A1 in §12.14.
+
+**Record.** `backend/models/CashDayGuard.js`, collection `cashdayguards`, one document per day, whether or not that day has a cashbook:
+
+- `_id`: the day as `YYYY-MM-DD`, the server's UTC date, like every cashbook day;
+- `cashRevision`: a counter that counts nothing;
+- `createdAt`.
+
+Only the default `_id` index exists (D12). The record is never returned by the API and never deleted.
+
+**Flow.**
+
+1. Before the transaction starts, `ensureCashDayGuard()` creates the day's record with an idempotent upsert, outside any transaction. A transaction can't safely be the first to insert a document that another may insert at the same moment. A duplicate `_id` means the record exists. Nothing else is created: no cashbook and no closing.
+2. Inside the transaction, every customer repayment (cash, mobile and bank, whatever the day's state) and every closing submission that passes its checks increments `cashRevision` with `bumpCashDayGuard()`, as one of its writes. A refusal or a replay returns before any transactional write or guard revision increment; the pre-transaction guard upsert in step 1 may already have created an empty record (§13.3). If the record is missing, the transaction stops with the generic 500.
+3. Whichever of two transactions writes the guard second conflicts and is retried with a fresh read (§12.4).
+
+**Outcome rule.** A repayment is counted in a day's closing exactly when it commits before that closing. Otherwise:
+
+- a cash repayment is refused with `CASHBOOK_CLOSING_SUBMITTED`;
+- a mobile or bank repayment is recorded after the closing, which stays as submitted.
+
+This holds even when the day had no cashbook when the repayment started.
+
+**Not written.** Repayments and closings never write the `CashBook` document, whose model is unchanged by S0-3. Opening the cashbook and approving a closing don't write the guard: opening isn't part of the race, and an approval follows a submitted closing, which already refuses cash repayments.
+
+**Cost.** All repayments and closings of one day take turns on one record. A burst can exhaust D1's three attempts and get 503 (§12.7). No repayment is recorded then, and resending the same request ID is safe (§13.2).
+
+**Transaction outcomes.** Every repayment and every closing runs in one `runTransaction()` call (`backend/utils/transactions.js`, §12.4). A non-recording outcome isn't an abort. That covers an idempotent replay or a request-ID refusal (§13.2 row 2), a business-rule refusal (§13.2 rows 3–5), and, for a closing, its 404 or 409. Each returns before any transactional write or guard revision increment, so its transaction commits no write. The pre-transaction guard upsert may already have created an empty record. Every other ending is one of these two cases.
+
+- **Confirmed transaction abort.** An error inside the transaction aborts it. That covers:
+  - transient errors retried until the attempts run out (503 "The system is busy. Please try again.");
+  - a duplicate request ID on the ledger insert (§13.2 row 10);
+  - a failed audit write (below);
+  - any other error, including a commit that reports a definite failure (normally the generic 500; the error handler's existing mappings in §12.7 still apply).
+
+  Nothing is committed: no customer balance update, repayment ledger entry, payment audit entry, closing or guard increment. Only the guard record created before the transaction may exist.
+
+  **A confirmed audit-write failure is one such abort, not a separate outcome.** `recordAudit()` throws, and the transaction aborts. The balance, ledger and closing writes are rolled back with it, so none of them is stored, and the response is the generic 500 (MR-5).
+- **Unknown transaction commit result.** If a commit's result is still unknown after the last allowed commit call, the response is 503 "This change could not be confirmed. Check before trying again." MongoDB may have committed. If it did, the guard increment and the financial records are committed together:
+  - for a repayment, the balance update, the ledger entry and `CUSTOMER_PAYMENT_RECORD`;
+  - for a closing, the closing and `CASHBOOK_CLOSING_SUBMIT`.
+
+  Recovery:
+  - A repayment client must resend the request with the same `clientRequestId`, as the same user and with the same details. If the first request committed, the resend gets the 200 duplicate (§13.2 row 2) and changes nothing; if it didn't, the resend records the payment.
+  - A closing has no request ID yet (§12.10), so its uncertain outcome must be reconciled before it is submitted again: check the day's closing in `GET /api/cashbook/closings`. Submitting again while the closing awaits approval recalculates and overwrites it, and writes another `CASHBOOK_CLOSING_SUBMIT`.
+
+**Atomicity and confirmation.**
+
+- **Atomicity:** the writes of one repayment or one closing commit together or not at all. This holds in every case above.
+- **Confirmation:** whether the response tells the client which of the two happened. It does in every case except an unknown commit result.
+
+The server therefore doesn't promise that a client is told exactly once that its change was applied. The request ID guarantees something narrower: resending a repayment with the same `clientRequestId` never applies it twice.
+
+**Current scope.** `CashDayGuard` currently uses a date-only `_id` for the single-business implementation. Before multiple businesses or shops are enabled in a shared deployment (AD-02; Stage 2 in §7), the guard's identity must be extended to include the appropriate business and shop identifier, and tenant isolation and concurrency behaviour must be verified. That extension is not implemented.
+
+### 13.5 D. Closing snapshots
+
+Commit `8bda08b`.
+
+- `CashClosing` gains `customerCashRepayments`, `customerMobileRepayments` and `customerBankRepayments`: numbers, minimum 0, default 0. A closing stored before S0-3 reads 0 for each.
+- `POST /api/cashbook/close` runs in one `runTransaction()`. Statuses and messages are unchanged.
+  1. The day's cashbook is read: 404 if there is none, 409 if it is closed.
+  2. Every total is read, one after another, through the session.
+  3. The approved-closing check: 409.
+  4. The guard write (§13.4).
+  5. The closing upsert, with the three repayment totals.
+  6. `CASHBOOK_CLOSING_SUBMIT` through `recordAudit()`. Its details add the three totals.
+- Before S0-3 the close ran outside any transaction and recorded its audit entry with `log()`.
+- If the audit write fails, the close now gets the generic 500, and its transaction commits nothing: no closing and no audit entry (MR-5). Before, the closing was stored and the failure was only reported.
+- A close can get 503 (§12.7). After "The system is busy. Please try again." nothing was stored. After "This change could not be confirmed. Check before trying again." the closing may have been stored, so check it before submitting again (§13.4).
+- Re-submitting a closing that awaits approval recalculates and overwrites it, as before. An approved closing is never recalculated, and no later repayment changes a stored closing or its audit entry.
+- `GET /api/cashbook/today` adds the three totals. Every existing field of the snapshot and the closing is unchanged.
+
+### 13.6 E. Migration, rollout and rollback
+
+**Migration.** None. No document is rewritten or backfilled, and no index is built (D12). Older closings read 0 through model defaults. Recomputing them would rewrite approved records, which principle 3 rules out.
+
+**Collections.** `customerpayments` and `cashdayguards` are new.
+
+- Neither model turns off Mongoose's automatic collection creation (`autoCreate`, on by default in Mongoose 8.24.10), so a deployment creates both at start-up, each with only the default `_id_` index.
+- Unlike `RequestRecord` (D15, §12.9), there is no manual creation procedure. Whether to require one is open (§13.7).
+- Nothing has been deployed, so no production collection exists.
+
+**Compatibility.**
+
+- The S0-3 cash-closing page works with a backend before S0-3: missing totals show as 0.
+- A page before S0-3 against the S0-3 backend shows "Expected closing cash" without repayments. No current frontend screen records repayments, so the repayment totals stay 0 until one does.
+- Releasing backend and frontend together, after approval and outside trading hours, avoids both cases.
+
+**Rollback.** If repayments have been recorded in production, these steps come first, in this order:
+
+1. Suspend repayment writes. The code has no switch for this, so how it is done is the owner's decision.
+2. Reconcile every customer's balance against the `CustomerPayment` ledger, and record the result.
+3. Preserve the `customerpayments` and `cashdayguards` collections as they are.
+
+Then revert with reviewed revert commits in dependency order: `8bda08b` first, then `e486f4d`. Never rewrite history (§8).
+
+- Ledger entries, guard records and the new closing fields stay stored, and the reverted code doesn't read them.
+- Customer balances already reduced by recorded repayments stay as they are.
+- No collection is deleted, and nothing is dropped or deleted without approval (§8).
+- Reverting `e486f4d` restores the old `POST /api/customers/:id/pay`, which has no ledger or audit entry. It must not be restored while any repayment activity remains unaccounted for.
+
+### 13.7 F. Not complete
+
+| Item | ADR reference | Status |
+|---|---|---|
+| Admin-only reversal of a payment, once, with a mandatory reason. `CUSTOMER_PAYMENT_REVERSE` is approved but not written (C14's unused list). | §6.1 item 3, §6.5, §12.6 | Not built. Needs a decision on which day's cash a reversed cash repayment leaves, and whether a reversal is a status change or a reversal entry. |
+| Expected cash counts only the amount actually paid for a Cash invoice (S0-D). C22 still records today's behaviour. | §6.3 | Not built |
+| Expenses can't be created on, or deleted from, a closed or approved day (T-6). C19 and C20 still record today's behaviour. | §6.2 | Not built |
+| Cash sales, expenses and cash supplier payments don't write the cash-day guard, so a closing can still miss one that commits while it runs. | §13.4 | Open. Extending the guard to them is the candidate. |
+| Approval writes the closing and the day's closed flag outside a transaction, and supplier payments still use `session.withTransaction()`. | §12.4, §12.10 | Planned for S0-5b-backend |
+| A device-side request identity for repayments. No frontend screen records repayments yet. | §12.11, §12.19 | Needed when that screen is built |
+| Non-cash repayments in reports and the dashboard. Today they are reported only in the cash closing and its live snapshot. | §6.1 item 3 | Owner decision |
+| `Africa/Juba` business days. The cash days and the guard use UTC dates, while invoices, expenses and supplier payments use the server's local midnight; these are the same when the server runs in UTC (§10). | AD-08, principle 7, §12.19 | Later stage. `cashDayOf()` and the UTC day bounds are the places to change. |
+| No index on the ledger's `cashDate` or `date`, so each closing scans `customerpayments`. | D12 | Any index needs staging verification, a production preflight and separate approval. |
+| `customerpayments` and `cashdayguards` are created automatically at deployment. | D15, §12.9, AD-18 | Owner decision: accept this, or require a manual procedure like §12.9. |
+| Cash repayments can't be recorded until an admin or manager opens the day. | §6.3, role changes | Owner confirmation of the policy |
+| Pushing, merging, deploying and verifying `e486f4d` and `8bda08b` on staging. | §7, §8, AD-18, D24 | Not done; each needs separate approval. |
+
+### 13.8 Risks
+
+| Risk | Protection |
+|---|---|
+| A burst of repayments on one day can get 503. | No repayment is recorded, and resending the same request ID is safe (§13.2). |
+| A closing can miss a cash sale, expense or cash supplier payment that commits while it runs (existing). | §13.7 |
+| Rolling back after production use restores the old repayment route, which has no ledger or audit entry. | The steps before rollback, and the conditions on the old route, in §13.6 |
+| C19 reads at most 30 closings from `GET /api/cashbook/closings`, and the S0-3 tests add closings dated after its day. | Keep the test closings within that limit, or change C19 to read its closing directly, with approval |
+| Results from the local harness (in-memory MongoDB 8.0.38) can differ from production. | Never treated as production verification (§10) |
+
+### 13.9 Tests and verification
+
+| Tests | File | Proves |
+|---|---|---|
+| C12, C12b–C12g | `backend/tests/stage0/records.characterization.test.js` | The ledger: recording for every role, 26 invalid requests, unknown and deleted customers, repeats, concurrent payments, audit rollback and cent-exact arithmetic |
+| C13 | `backend/tests/stage0/cashbook.characterization.test.js` | Expected cash 600 (520 before S0-3), with sales, expenses and supplier payments unchanged |
+| C13b–C13j | Same file | Non-cash reporting and the response fields, cash-day attribution, the supplier-payment day rules, repeats after a closing, concurrent cash repayments, both race orders on an open day, unsynchronized races and atomic audit entries |
+| C13k–C13o | Same file | The three totals in the snapshot, record, response and audit entry; UTC bounds; status filtering; repayments after submission and approval; both non-cash race orders; concurrent mixed repayments |
+| C13p–C13s | Same file | A mobile (C13p, C13r) and a bank (C13q, C13s) repayment that started on a day with no cashbook, in both orders |
+| C13t | Same file | Non-cash repayments on an unopened day create only the guard record, and the day's closing counts them once it is opened |
+| C14 | `backend/tests/stage0/access.characterization.test.js` | 35 literal audit actions, with `CUSTOMER_PAYMENT_REVERSE` unused |
+| Eight preview tests | `frontend/src/pages/cashClosingPreview.test.mjs` | The preview's formula, term order and normalization, and the three lines |
+| The product-catalogue check | `frontend/src/pages/responsiveAccessibility.test.mjs` | Brought in line with `ad8f9af`: managers keep the cost fields, cashiers get none |
+
+The race tests force each order by holding one database call until the other request has finished, then check the final state only (§6.5).
+
+**Results, local only.** The test suites passed on the exact source tree committed as `8bda08b`. The patch taken from the tested working tree applies in reverse against that commit with `git apply --check -R`, so the committed files are the tested ones.
+
+**Before the commit,** on the working tree. The runs finished between 19:17 and 19:20 on 26 November 2026 (+05:30), and the commit was made at 19:39:36.
+
+- Backend `npm test`: 192 of 192, and 192 of 192 again when run one file at a time.
+- Frontend `node --test src/pages/*.test.mjs src/store/*.test.js`: 101 of 101.
+- The production build succeeded.
+- `git diff --check` was clean.
+- Deliberate-break checks, which undo each protection in turn, were all caught by the tests.
+
+**After the commit,** confirmed by the run's logs: at `8bda08b` with a clean working tree, between 20:26:41 and 20:26:57 on 26 November 2026 (+05:30).
+
+- Backend `npm test`: 192 of 192.
+- Frontend: 101 of 101.
+
+The build, the one-file-at-a-time run, `git diff --check` and the break checks were run only before the commit.
+
+None of this is a production verification (§10).
+
+**Re-verification** (read-only, from the repository root):
+
+```sh
+git rev-parse --short HEAD                    # the commit under review
+git show --stat e486f4d 8bda08b               # the S0-3 files
+git diff --check
+(cd backend && npm test)
+(cd frontend && node --test src/pages/*.test.mjs src/store/*.test.js && npm run build)
+```
+
+### 13.10 Approval record
+
+- Requirements: given by the owner in the S0-3 task instructions of 25–26 November 2026.
+- Implementation: commits `e486f4d` and `8bda08b`, made locally on 26 November 2026 and not pushed.
+- This amendment: proposed on 26 November 2026, and accepted by the owner on 26 November 2026. Its open items are in §13.7.
+
+This amendment records implemented rules and open items. It doesn't replace the approval of any push, merge, deployment or later diff.
