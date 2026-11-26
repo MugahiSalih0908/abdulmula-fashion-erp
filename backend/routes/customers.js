@@ -1,14 +1,18 @@
 // routes/customers.js – /api/customers
 
 const express  = require('express');
+const mongoose = require('mongoose');
 const router   = express.Router();
 const Customer = require('../models/Customer');
+const CustomerPayment = require('../models/CustomerPayment');
 const Invoice  = require('../models/Invoice');
 const { protect, authorize } = require('../middleware/auth');
 const { log, recordAudit } = require('../utils/auditLogger');
 const { runTransaction } = require('../utils/transactions');
 const { getPaginationOptions, escapeRegExp } = require('../utils/queryPagination');
 const { invoicesForUser, scopeInvoicesToCashier } = require('../utils/cashierAccess');
+// Shared cent-exact money helpers (the same module invoices use for customer balances).
+const invoiceCalculations = import('../../shared/invoiceCalculations.mjs');
 
 router.get('/', protect, async (req, res, next) => {
   try {
@@ -193,19 +197,194 @@ router.put('/:id', protect, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Record a credit repayment
-router.post('/:id/pay', protect, async (req, res, next) => {
+// ── Customer repayments (C12, Stage 0 S0-3) ─────────────────────────────────────────────────
+// POST /api/customers/:id/payments records one repayment against a customer's credit balance.
+//  * The body is { clientRequestId, amount, paymentMethod, reference?, note? } and nothing else.
+//  * amount is a JSON number above zero with at most two decimals; balances use the shared
+//    cent-exact helpers, so no floating-point residue is stored.
+//  * An overpayment is refused with 409 and changes nothing: a balance never goes below zero.
+//  * The balance change, the ledger entry and CUSTOMER_PAYMENT_RECORD commit in one transaction.
+//    A concurrent change to the customer makes the write conflict, and the attempt is retried
+//    with a fresh balance, so concurrent payments can never overpay together.
+//  * The ledger entry's _id is the request ID: a repeat returns the recorded payment as a
+//    duplicate, and the same ID with any other customer, user or details is refused with 409.
+// The old POST /:id/pay (no ledger or audit, silent over-reduction, "Infinity" accepted) is gone.
+// Still to come in S0-3: the admin-only reversal with a mandatory reason, and counting cash
+// repayments in the cashbook's expected cash (the ledger already records each payment method).
+const PAYMENT_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
+const PAYMENT_FIELDS = Object.freeze(['clientRequestId', 'amount', 'paymentMethod', 'reference', 'note']);
+const PAYMENT_METHODS = CustomerPayment.schema.path('paymentMethod').enumValues;
+const PAYMENT_TEXT_LIMITS = Object.freeze({ reference: 100, note: 300 });
+
+const refusePayment = message => ({ success: false, message });
+const OVERPAYMENT = Object.freeze({
+  success: false,
+  message: "The payment is more than the customer's outstanding balance, so nothing was recorded.",
+  code: 'CUSTOMER_OVERPAYMENT'
+});
+
+// A number above zero that is already exact to the cent. Out-of-range values make the shared
+// helper throw, which also counts as invalid.
+const isCentAmount = (amount, addCurrency) => {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return false;
   try {
-    const { amount } = req.body;
-    const pay = parseFloat(amount);
-    if (!pay || pay <= 0) return res.status(400).json({ success: false, message: 'Enter a valid payment amount.' });
+    return addCurrency(amount) === amount;
+  } catch {
+    return false;
+  }
+};
 
-    const customer = await Customer.findById(req.params.id);
-    if (!customer) return res.status(404).json({ success: false, message: 'Customer not found.' });
+// Validates the whole body before anything is read or written. Returns { error } or { payment }.
+const readPayment = (body, addCurrency) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: refusePayment('Send the payment as a JSON object.') };
+  }
+  if (Object.keys(body).some(field => !PAYMENT_FIELDS.includes(field))) {
+    return { error: refusePayment('Only clientRequestId, amount, paymentMethod, reference and note can be sent.') };
+  }
+  const { clientRequestId, amount, paymentMethod } = body;
+  if (typeof clientRequestId !== 'string' || !PAYMENT_REQUEST_ID.test(clientRequestId)) {
+    return { error: refusePayment('A valid request ID is required.') };
+  }
+  if (!isCentAmount(amount, addCurrency)) {
+    return { error: refusePayment('Enter a valid payment amount: a number above zero with at most two decimals.') };
+  }
+  if (!PAYMENT_METHODS.includes(paymentMethod)) {
+    return { error: refusePayment(`Choose a payment method: ${PAYMENT_METHODS.join(', ')}.`) };
+  }
+  const payment = { requestId: clientRequestId, amount, paymentMethod };
+  for (const [field, limit] of Object.entries(PAYMENT_TEXT_LIMITS)) {
+    if (body[field] === undefined || body[field] === null) continue;
+    if (typeof body[field] !== 'string' || body[field].trim().length > limit) {
+      return { error: refusePayment(`The payment ${field} must be text of at most ${limit} characters.`) };
+    }
+    if (body[field].trim()) payment[field] = body[field].trim();
+  }
+  return { payment };
+};
 
-    customer.creditBalance = Math.max(0, customer.creditBalance - pay);
-    await customer.save();
-    res.json({ success: true, data: customer, message: `$${pay.toFixed(2)} payment recorded for ${customer.name}.` });
+// Whether a stored ledger entry is this exact request (customer, user and every detail).
+const samePayment = (entry, payment, customerId, user) =>
+  String(entry.customer) === String(customerId) &&
+  String(entry.recordedBy) === String(user._id) &&
+  entry.amount === payment.amount &&
+  entry.paymentMethod === payment.paymentMethod &&
+  (entry.reference ?? null) === (payment.reference ?? null) &&
+  (entry.note ?? null) === (payment.note ?? null);
+
+const customerSummary = customer => customer && ({
+  _id: customer._id, name: customer.name, creditBalance: customer.creditBalance
+});
+
+// A duplicate key on the ledger insert: another request with this ID committed first.
+class PaymentIdTakenError extends Error {
+  constructor() {
+    super('A payment with this request ID was recorded concurrently.');
+    this.name = 'PaymentIdTakenError';
+  }
+}
+
+router.post('/:id/payments', protect, async (req, res, next) => {
+  try {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json(refusePayment('Invalid customer ID.'));
+    }
+    const { addCurrency, subtractCurrency } = await invoiceCalculations;
+    const { error, payment } = readPayment(req.body, addCurrency);
+    if (error) return res.status(400).json(error);
+    const customerId = new mongoose.Types.ObjectId(req.params.id);
+
+    let outcome;
+    try {
+      outcome = await runTransaction(async session => {
+        // A repeated request ID is answered from the ledger before any balance check.
+        const existing = await CustomerPayment.findById(payment.requestId).session(session).lean();
+        if (existing) {
+          const current = await Customer.findById(existing.customer).session(session).lean();
+          return { kind: 'replay', entry: existing, customer: current };
+        }
+
+        const customer = await Customer.findOne({ _id: customerId, isDeleted: false }).session(session).lean();
+        if (!customer) return { kind: 'notFound' };
+        const balanceBefore = addCurrency(customer.creditBalance || 0);
+        if (payment.amount > balanceBefore) return { kind: 'overpayment' };
+        const balanceAfter = subtractCurrency(balanceBefore, payment.amount);
+
+        const updated = await Customer.findOneAndUpdate(
+          { _id: customerId, isDeleted: false },
+          { $set: { creditBalance: balanceAfter } },
+          { new: true, session }
+        );
+        if (!updated) return { kind: 'notFound' };
+
+        let entry;
+        try {
+          [entry] = await CustomerPayment.create([{
+            _id: payment.requestId,
+            customer: customerId,
+            customerName: customer.name,
+            amount: payment.amount,
+            paymentMethod: payment.paymentMethod,
+            reference: payment.reference,
+            note: payment.note,
+            balanceBefore,
+            balanceAfter,
+            recordedBy: req.user._id,
+            recordedByName: req.user.name
+          }], { session });
+        } catch (insertError) {
+          throw insertError?.code === 11000 ? new PaymentIdTakenError() : insertError;
+        }
+
+        const audit = await recordAudit({
+          user: req.user,
+          action: 'CUSTOMER_PAYMENT_RECORD',
+          entity: 'Customer',
+          entityId: customerId,
+          details: {
+            paymentId: payment.requestId,
+            amount: payment.amount,
+            paymentMethod: payment.paymentMethod,
+            balanceBefore,
+            balanceAfter
+          },
+          req
+        }, { session });
+        return { kind: 'recorded', entry, customer: updated, auditId: audit._id };
+      });
+    } catch (transactionError) {
+      if (!(transactionError instanceof PaymentIdTakenError)) throw transactionError;
+      // The same request ID committed concurrently: answer from the committed ledger entry.
+      const committed = await CustomerPayment.findById(payment.requestId).lean();
+      outcome = committed
+        ? { kind: 'replay', entry: committed, customer: await Customer.findById(committed.customer).lean() }
+        : { kind: 'unconfirmed' };
+    }
+
+    switch (outcome.kind) {
+      case 'recorded':
+        return res.status(201).json({
+          success: true,
+          message: 'Payment recorded.',
+          data: { payment: outcome.entry, customer: customerSummary(outcome.customer), auditId: outcome.auditId }
+        });
+      case 'replay':
+        if (!samePayment(outcome.entry, payment, customerId, req.user)) {
+          return res.status(409).json(refusePayment('This request ID was already used for a different payment.'));
+        }
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          message: 'This payment was already recorded.',
+          data: { payment: outcome.entry, customer: customerSummary(outcome.customer) }
+        });
+      case 'overpayment':
+        return res.status(409).json(OVERPAYMENT);
+      case 'notFound':
+        return res.status(404).json(refusePayment('Customer not found.'));
+      default:
+        return res.status(503).json(refusePayment("This payment could not be confirmed. Check the customer's balance before trying again."));
+    }
   } catch (err) { next(err); }
 });
 

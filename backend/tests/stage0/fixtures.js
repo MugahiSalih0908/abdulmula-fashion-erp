@@ -23,7 +23,7 @@ const request = require('supertest');
 const harness = require('../helpers/harness');
 
 const FROZEN_NOW = '2026-11-23T10:00:00.000Z';
-const MODEL_NAMES = ['AuditLog', 'CashBook', 'CashClosing', 'Customer', 'Expense', 'Invoice',
+const MODEL_NAMES = ['AuditLog', 'CashBook', 'CashClosing', 'Customer', 'CustomerPayment', 'Expense', 'Invoice',
   'OfflineConflictDecision', 'Product', 'PurchaseOrder', 'StockMovement', 'Supplier', 'User'];
 
 const state = { app: null, clientIp: null, models: null };

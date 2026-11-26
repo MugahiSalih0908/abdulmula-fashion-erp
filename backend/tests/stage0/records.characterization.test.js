@@ -7,6 +7,7 @@
 
 require('../helpers/harness'); // must be first: applies isolation guards
 
+const crypto = require('node:crypto');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fx = require('./fixtures');
@@ -543,31 +544,222 @@ test('C11d a change made between the transaction\'s read and its write is never 
   }]]);
 });
 
-test('C12 staff POST /customers/:id/pay subtracts with no ledger or audit; overpayment and "Infinity" clear the balance (changes at S0-3)', async () => {
-  const cases = [
-    { amount: 30, balance: 70, message: '$30.00 payment recorded for ' },
-    { amount: 150, balance: 0, message: '$150.00 payment recorded for ' },
-    { amount: 'Infinity', balance: 0, message: '$Infinity payment recorded for ' }
-  ];
+// Customer repayments (C12, S0-3): POST /api/customers/:id/payments.
+const paymentsPath = customer => `/api/customers/${customer._id ?? customer}/payments`;
+const paymentBody = fields => ({ clientRequestId: crypto.randomUUID(), ...fields });
+const OVERPAYMENT = {
+  success: false,
+  message: "The payment is more than the customer's outstanding balance, so nothing was recorded.",
+  code: 'CUSTOMER_OVERPAYMENT'
+};
+const REUSED_REQUEST = { success: false, message: 'This request ID was already used for a different payment.' };
+// A customer's balance, ledger entries and payment audit entries.
+const paymentState = async customer => ({
+  creditBalance: (await m.Customer.findById(customer._id).lean()).creditBalance,
+  payments: await m.CustomerPayment.countDocuments({ customer: customer._id }),
+  audits: await m.AuditLog.countDocuments({ action: 'CUSTOMER_PAYMENT_RECORD', entityId: String(customer._id) })
+});
 
-  for (const { amount, balance, message } of cases) {
+test('C12 a repayment through POST /api/customers/:id/payments changes the balance, writes one ledger entry and one CUSTOMER_PAYMENT_RECORD together, an overpayment is refused with 409, and the old /pay route is gone (changed at S0-3)', async () => {
+  for (const role of ['staff', 'manager', 'admin']) {
+    const client = fx.api(users[role]);
+    const userId = String(users[role]._id);
     const customer = await fx.seedCustomer({ creditBalance: 100 });
-    const res = await fx.api(users.staff).post(`/api/customers/${customer._id}/pay`, { amount });
-    // CHANGES at S0-3: replaced by POST /api/customers/:id/payments (atomic ledger, unique request
-    // ID, audit); overpayment is refused with 409 and non-finite amounts with 400.
-    assert.equal(res.status, 200);
-    assert.equal(res.body.data.creditBalance, balance);
-    assert.ok(res.body.message.startsWith(message), res.body.message);
-    assert.equal((await m.Customer.findById(customer._id)).creditBalance, balance);
-    assert.equal(await m.AuditLog.countDocuments({ entityId: String(customer._id) }), 0);
-  }
-  assert.equal(await fx.collectionExists('customerpayments'), false);
 
-  // Stays: zero and non-numeric amounts are refused with 400.
-  const customer = await fx.seedCustomer({ creditBalance: 100 });
-  for (const amount of [0, 'abc']) {
-    assert.equal((await fx.api(users.staff).post(`/api/customers/${customer._id}/pay`, { amount })).status, 400);
+    const body = paymentBody({ amount: 30, paymentMethod: 'Cash', reference: ' Receipt 7 ', note: ' Paid at the counter ' });
+    const res = await client.post(paymentsPath(customer), body);
+    assert.equal(res.status, 201, role);
+    const { payment, customer: summary, auditId } = res.body.data;
+    assert.deepEqual([payment._id, payment.amount, payment.balanceBefore, payment.balanceAfter, summary.creditBalance],
+      [body.clientRequestId, 30, 100, 70, 70], role);
+
+    const entry = await m.CustomerPayment.findById(body.clientRequestId).lean();
+    assert.deepEqual(
+      [String(entry.customer), entry.paymentMethod, entry.reference, entry.note, String(entry.recordedBy), entry.status],
+      [String(customer._id), 'Cash', 'Receipt 7', 'Paid at the counter', userId, 'recorded'], role);
+    const audits = await m.AuditLog.find({ action: 'CUSTOMER_PAYMENT_RECORD', entityId: String(customer._id) }).lean();
+    assert.deepEqual(audits.map(a => [String(a._id), String(a.user), a.details]), [[auditId, userId, {
+      paymentId: body.clientRequestId, amount: 30, paymentMethod: 'Cash', balanceBefore: 100, balanceAfter: 70
+    }]], role);
+
+    // An overpayment, even by one cent, is refused and changes nothing.
+    const over = await client.post(paymentsPath(customer), paymentBody({ amount: 70.01, paymentMethod: 'Cash' }));
+    assert.deepEqual([over.status, over.body], [409, OVERPAYMENT], role);
+    assert.deepEqual(await paymentState(customer), { creditBalance: 70, payments: 1, audits: 1 }, role);
+
+    // Paying exactly the outstanding balance clears it; nothing more can be paid after that.
+    const exact = await client.post(paymentsPath(customer), paymentBody({ amount: 70, paymentMethod: 'Cash' }));
+    assert.deepEqual([exact.status, exact.body.data.customer.creditBalance], [201, 0], role);
+    const nothingOwed = await client.post(paymentsPath(customer), paymentBody({ amount: 0.01, paymentMethod: 'Cash' }));
+    assert.deepEqual([nothingOwed.status, nothingOwed.body], [409, OVERPAYMENT], role);
+    assert.deepEqual(await paymentState(customer), { creditBalance: 0, payments: 2, audits: 2 }, role);
   }
+
+  // Changed at S0-3 (before: the old route subtracted with no ledger or audit, and an overpayment
+  // or "Infinity" silently cleared the balance). The route is removed and changes nothing.
+  const customer = await fx.seedCustomer({ creditBalance: 100 });
+  for (const amount of [30, 150, 'Infinity']) {
+    assert.equal((await fx.api(users.staff).post(`/api/customers/${customer._id}/pay`, { amount })).status, 404);
+  }
+  assert.deepEqual(await paymentState(customer), { creditBalance: 100, payments: 0, audits: 0 });
+});
+
+test('C12b invalid repayment requests are refused with 400 and change nothing: zero, negative, non-finite, non-numeric, null, string or sub-cent amounts, missing or malformed request IDs, unsupported payment methods, over-long text, unexpected fields and non-object bodies (S0-3)', async () => {
+  const customer = await fx.seedCustomer({ creditBalance: 100 });
+  const valid = () => paymentBody({ amount: 10, paymentMethod: 'Cash' });
+  const without = field => { const body = valid(); delete body[field]; return body; };
+  // Every refusal comes from the input checks, before anything is read or written.
+  const AMOUNT = 'Enter a valid payment amount: a number above zero with at most two decimals.';
+  const REQUEST_ID = 'A valid request ID is required.';
+  const METHOD = 'Choose a payment method: Cash, Mobile Transfer, Bank Transfer.';
+  const FIELDS = 'Only clientRequestId, amount, paymentMethod, reference and note can be sent.';
+  const cases = [
+    ['zero amount', { ...valid(), amount: 0 }, AMOUNT],
+    ['negative amount', { ...valid(), amount: -5 }, AMOUNT],
+    ['"NaN" amount', { ...valid(), amount: 'NaN' }, AMOUNT],
+    ['"Infinity" amount', { ...valid(), amount: 'Infinity' }, AMOUNT],
+    ['null amount (how JSON sends NaN and Infinity)', { ...valid(), amount: null }, AMOUNT],
+    ['numeric-string amount', { ...valid(), amount: '10' }, AMOUNT],
+    ['non-numeric amount', { ...valid(), amount: 'abc' }, AMOUNT],
+    ['boolean amount', { ...valid(), amount: true }, AMOUNT],
+    ['object amount', { ...valid(), amount: { $gt: 0 } }, AMOUNT],
+    ['amount with three decimals', { ...valid(), amount: 10.005 }, AMOUNT],
+    ['amount below one cent', { ...valid(), amount: 0.001 }, AMOUNT],
+    ['amount outside the supported range', { ...valid(), amount: 1e300 }, AMOUNT],
+    ['missing amount', without('amount'), AMOUNT],
+    ['missing request ID', without('clientRequestId'), REQUEST_ID],
+    ['short request ID', { ...valid(), clientRequestId: 'short' }, REQUEST_ID],
+    ['request ID with spaces', { ...valid(), clientRequestId: 'has spaces in it' }, REQUEST_ID],
+    ['numeric request ID', { ...valid(), clientRequestId: 12345678 }, REQUEST_ID],
+    ['missing payment method', without('paymentMethod'), METHOD],
+    ['credit is not a repayment method', { ...valid(), paymentMethod: 'Credit' }, METHOD],
+    ['lower-case payment method', { ...valid(), paymentMethod: 'cash' }, METHOD],
+    ['reference too long', { ...valid(), reference: 'r'.repeat(101) }, 'The payment reference must be text of at most 100 characters.'],
+    ['note too long', { ...valid(), note: 'n'.repeat(301) }, 'The payment note must be text of at most 300 characters.'],
+    ['non-text reference', { ...valid(), reference: 7 }, 'The payment reference must be text of at most 100 characters.'],
+    ['unexpected creditBalance', { ...valid(), creditBalance: 0 }, FIELDS],
+    ['unexpected date', { ...valid(), date: '2020-01-01' }, FIELDS],
+    ['array body', [valid()], 'Send the payment as a JSON object.']
+  ];
+  for (const [label, body, message] of cases) {
+    const res = await fx.api(users.staff).post(paymentsPath(customer), body);
+    assert.deepEqual([res.status, res.body], [400, { success: false, message }], label);
+    assert.deepEqual(await paymentState(customer), { creditBalance: 100, payments: 0, audits: 0 }, label);
+  }
+});
+
+test('C12c a repayment for an unknown, removed or malformed customer is refused and records nothing (S0-3)', async () => {
+  const missing = fx.objectId();
+  const body = paymentBody({ amount: 10, paymentMethod: 'Cash' });
+  const res = await fx.api(users.staff).post(paymentsPath(missing), body);
+  assert.deepEqual([res.status, res.body], [404, { success: false, message: 'Customer not found.' }]);
+  assert.equal(await m.CustomerPayment.countDocuments({ _id: body.clientRequestId }), 0);
+  assert.equal(await m.AuditLog.countDocuments({ entityId: missing }), 0);
+
+  const removed = await fx.seedCustomer({ creditBalance: 100 });
+  assert.equal((await fx.api(users.admin).delete(`/api/customers/${removed._id}`)).status, 200);
+  const toRemoved = await fx.api(users.staff).post(paymentsPath(removed), paymentBody({ amount: 10, paymentMethod: 'Cash' }));
+  assert.deepEqual([toRemoved.status, toRemoved.body], [404, { success: false, message: 'Customer not found.' }]);
+  assert.deepEqual(await paymentState(removed), { creditBalance: 100, payments: 0, audits: 0 });
+
+  const malformed = await fx.api(users.staff).post('/api/customers/not-a-customer-id/payments', paymentBody({ amount: 10, paymentMethod: 'Cash' }));
+  assert.deepEqual([malformed.status, malformed.body], [400, { success: false, message: 'Invalid customer ID.' }]);
+});
+
+test('C12d a repeated request ID records one payment: the same request returns the recorded payment as a duplicate, and the same ID with another amount, method, reference, customer or user is refused with 409 (S0-3)', async () => {
+  const customer = await fx.seedCustomer({ creditBalance: 100 });
+  const other = await fx.seedCustomer({ creditBalance: 100 });
+  const body = paymentBody({ amount: 25, paymentMethod: 'Mobile Transfer', reference: 'MT-1' });
+
+  const first = await fx.api(users.staff).post(paymentsPath(customer), body);
+  assert.equal(first.status, 201);
+  const repeat = await fx.api(users.staff).post(paymentsPath(customer), body);
+  assert.deepEqual([repeat.status, repeat.body.duplicate, repeat.body.data.payment._id, repeat.body.data.customer.creditBalance],
+    [200, true, body.clientRequestId, 75]);
+  assert.deepEqual(await paymentState(customer), { creditBalance: 75, payments: 1, audits: 1 });
+
+  const reused = [
+    [users.staff, customer, { ...body, amount: 26 }],
+    [users.staff, customer, { ...body, paymentMethod: 'Cash' }],
+    [users.staff, customer, { ...body, reference: 'MT-2' }],
+    [users.staff, other, body],
+    [users.manager, customer, body]
+  ];
+  for (const [user, target, reusedBody] of reused) {
+    const res = await fx.api(user).post(paymentsPath(target), reusedBody);
+    assert.deepEqual([res.status, res.body], [409, REUSED_REQUEST], JSON.stringify(reusedBody));
+  }
+  assert.deepEqual(await paymentState(customer), { creditBalance: 75, payments: 1, audits: 1 });
+  assert.deepEqual(await paymentState(other), { creditBalance: 100, payments: 0, audits: 0 });
+});
+
+test('C12e concurrent repayments on one customer leave the exact balance and can never overpay together (S0-3)', async () => {
+  // Two payments that fit together both commit.
+  const both = await fx.seedCustomer({ creditBalance: 100 });
+  const fitting = await Promise.all([30, 30].map(amount =>
+    fx.api(users.staff).post(paymentsPath(both), paymentBody({ amount, paymentMethod: 'Cash' }))));
+  assert.deepEqual(fitting.map(res => res.status), [201, 201]);
+  assert.deepEqual(await paymentState(both), { creditBalance: 40, payments: 2, audits: 2 });
+
+  // Two payments that would overpay together: exactly one commits, whichever runs first.
+  for (let round = 1; round <= 3; round += 1) {
+    const customer = await fx.seedCustomer({ creditBalance: 100 });
+    const responses = await Promise.all([users.staff, users.manager].map(user =>
+      fx.api(user).post(paymentsPath(customer), paymentBody({ amount: 60, paymentMethod: 'Cash' }))));
+    assert.deepEqual(responses.map(res => res.status).sort(), [201, 409], `round ${round}`);
+    assert.deepEqual(responses.find(res => res.status === 409).body, OVERPAYMENT, `round ${round}`);
+    assert.deepEqual(await paymentState(customer), { creditBalance: 40, payments: 1, audits: 1 }, `round ${round}`);
+  }
+
+  // The same request sent twice at once records one payment; the other answer is its duplicate.
+  const twice = await fx.seedCustomer({ creditBalance: 100 });
+  const body = paymentBody({ amount: 10, paymentMethod: 'Cash' });
+  const twins = await Promise.all([body, body].map(sent => fx.api(users.staff).post(paymentsPath(twice), sent)));
+  assert.deepEqual(twins.map(res => res.status).sort(), [200, 201]);
+  assert.equal(twins.find(res => res.status === 200).body.duplicate, true);
+  assert.deepEqual(await paymentState(twice), { creditBalance: 90, payments: 1, audits: 1 });
+});
+
+test('C12f a repayment and its ledger and audit entries commit together: when the audit write fails, nothing is recorded and the client gets the generic 500; the same request then records once (S0-3, ADR-0001 §12.4)', async t => {
+  t.mock.method(console, 'error', () => {});
+  const customer = await fx.seedCustomer({ creditBalance: 100 });
+  const body = paymentBody({ amount: 40, paymentMethod: 'Bank Transfer' });
+  const db = m.AuditLog.db.db;
+  await db.command({ collMod: 'auditlogs', validator: { $expr: { $eq: [1, 0] } }, validationLevel: 'strict', validationAction: 'error' });
+  let failed;
+  try {
+    failed = await fx.api(users.staff).post(paymentsPath(customer), body);
+  } finally {
+    await db.command({ collMod: 'auditlogs', validator: {}, validationLevel: 'strict', validationAction: 'error' });
+  }
+  assert.deepEqual([failed.status, failed.body],
+    [500, { success: false, message: 'Something went wrong. Check the result before trying again.' }]);
+  assert.deepEqual(await paymentState(customer), { creditBalance: 100, payments: 0, audits: 0 });
+
+  const retried = await fx.api(users.staff).post(paymentsPath(customer), body);
+  assert.deepEqual([retried.status, retried.body.data.payment.paymentMethod], [201, 'Bank Transfer']);
+  assert.deepEqual(await paymentState(customer), { creditBalance: 60, payments: 1, audits: 1 });
+});
+
+test('C12g repayment arithmetic is exact to the cent: no floating-point residue in balances, ledger entries or the overpayment check (S0-3)', async () => {
+  const pay = async (customer, amount) =>
+    fx.api(users.staff).post(paymentsPath(customer), paymentBody({ amount, paymentMethod: 'Cash' }));
+
+  const small = await fx.seedCustomer({ creditBalance: 0.3 });
+  assert.equal((await pay(small, 0.1)).status, 201);
+  assert.equal((await pay(small, 0.2)).status, 201); // 0.3 - 0.1 - 0.2 is exactly 0, not a refusal
+  assert.deepEqual(await paymentState(small), { creditBalance: 0, payments: 2, audits: 2 });
+
+  const thirds = await fx.seedCustomer({ creditBalance: 99.99 });
+  for (let i = 0; i < 3; i += 1) assert.equal((await pay(thirds, 33.33)).status, 201);
+  assert.equal((await m.Customer.findById(thirds._id).lean()).creditBalance, 0);
+  const entries = await m.CustomerPayment.find({ customer: thirds._id }).sort({ balanceBefore: -1 }).lean();
+  assert.deepEqual(entries.map(e => [e.balanceBefore, e.balanceAfter]), [[99.99, 66.66], [66.66, 33.33], [33.33, 0]]);
+
+  // A balance stored with floating-point residue by older code is owed to the cent.
+  const residue = await fx.seedCustomer({ creditBalance: 0.1 + 0.2 }); // 0.30000000000000004
+  assert.equal((await pay(residue, 0.3)).status, 201);
+  assert.equal((await m.Customer.findById(residue._id).lean()).creditBalance, 0);
 });
 
 test('C17 a manager can PUT supplier debtBalance and isDeleted directly (changes at S0-2, T-2)', async () => {

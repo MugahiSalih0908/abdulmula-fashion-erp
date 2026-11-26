@@ -63,8 +63,10 @@ test('C13 expected cash = opening + Cash invoices − all expenses − cash supp
   assert.equal((await fx.api(users.admin).patch(`${orderPath}/receive`)).status, 200);
   assert.equal((await fx.api(users.admin).patch(`${orderPath}/pay`, { amount: 50, paymentMethod: 'Cash' })).status, 200);
 
-  // Cash repayment of 80 by the credit customer.
-  assert.equal((await fx.api(users.staff).post(`/api/customers/${customer._id}/pay`, { amount: 80 })).status, 200);
+  // Cash repayment of 80 by the credit customer. Changed at S0-3 (C12): repayments go through the
+  // ledger route POST /api/customers/:id/payments (before: POST /pay, which answered 200).
+  assert.equal((await fx.api(users.staff).post(`/api/customers/${customer._id}/payments`,
+    { clientRequestId: 'stage0-c13-cash-repayment', amount: 80, paymentMethod: 'Cash' })).status, 201);
 
   const res = await fx.api(users.admin).post('/api/cashbook/close', { actualCash: 600 });
 
