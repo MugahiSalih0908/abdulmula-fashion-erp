@@ -9,6 +9,7 @@ const Invoice  = require('../models/Invoice');
 const { protect, authorize } = require('../middleware/auth');
 const { log, recordAudit } = require('../utils/auditLogger');
 const { runTransaction } = require('../utils/transactions');
+const { bumpCashDayGuard, cashDayOf, cashDayRefusal, ensureCashDayGuard } = require('../utils/cashDay');
 const { getPaginationOptions, escapeRegExp } = require('../utils/queryPagination');
 const { invoicesForUser, scopeInvoicesToCashier } = require('../utils/cashierAccess');
 // Shared cent-exact money helpers (the same module invoices use for customer balances).
@@ -208,9 +209,17 @@ router.put('/:id', protect, async (req, res, next) => {
 //    with a fresh balance, so concurrent payments can never overpay together.
 //  * The ledger entry's _id is the request ID: a repeat returns the recorded payment as a
 //    duplicate, and the same ID with any other customer, user or details is refused with 409.
+//  * A Cash repayment follows the cash-day rules of cash supplier payments (utils/cashDay.js):
+//    today's cashbook must be open, not closed and without a submitted or approved closing, or it
+//    is refused with 409 and changes nothing. It records that day as its cashDate, and the cash
+//    closing counts it in expected cash. Mobile and bank repayments skip these rules and never
+//    count in expected cash; the closing reports them separately by their UTC date.
+//  * Every repayment writes its day's guard record (utils/cashDay.js), which exists whether or not
+//    the day has a cashbook, so a closing counts exactly the repayments that commit before it.
+//    A repeated request ID is answered before the cash-day rules, so a retry after the day closed
+//    still receives the recorded payment.
 // The old POST /:id/pay (no ledger or audit, silent over-reduction, "Infinity" accepted) is gone.
-// Still to come in S0-3: the admin-only reversal with a mandatory reason, and counting cash
-// repayments in the cashbook's expected cash (the ledger already records each payment method).
+// Still to come in S0-3: the admin-only reversal with a mandatory reason.
 const PAYMENT_REQUEST_ID = /^[A-Za-z0-9_-]{8,100}$/;
 const PAYMENT_FIELDS = Object.freeze(['clientRequestId', 'amount', 'paymentMethod', 'reference', 'note']);
 const PAYMENT_METHODS = CustomerPayment.schema.path('paymentMethod').enumValues;
@@ -293,6 +302,12 @@ router.post('/:id/payments', protect, async (req, res, next) => {
     const { error, payment } = readPayment(req.body, addCurrency);
     if (error) return res.status(400).json(error);
     const customerId = new mongoose.Types.ObjectId(req.params.id);
+    // One instant per request, so the entry's date, its cash day and the guarded day always agree,
+    // even when a retry runs after midnight. The day's guard record must exist before the
+    // transaction starts; creating it creates nothing else.
+    const recordedAt = new Date();
+    const businessDay = cashDayOf(recordedAt);
+    await ensureCashDayGuard(businessDay);
 
     let outcome;
     try {
@@ -310,12 +325,22 @@ router.post('/:id/payments', protect, async (req, res, next) => {
         if (payment.amount > balanceBefore) return { kind: 'overpayment' };
         const balanceAfter = subtractCurrency(balanceBefore, payment.amount);
 
+        const cashDate = payment.paymentMethod === 'Cash' ? businessDay : undefined;
+        if (cashDate) {
+          const refusal = await cashDayRefusal(cashDate, session);
+          if (refusal) return { kind: 'cashDay', refusal };
+        }
+
         const updated = await Customer.findOneAndUpdate(
           { _id: customerId, isDeleted: false },
           { $set: { creditBalance: balanceAfter } },
           { new: true, session }
         );
         if (!updated) return { kind: 'notFound' };
+        // The write shared with the day's closing (utils/cashDay.js): a closing that commits after
+        // this attempt started makes it conflict, and the retry reads the day again (a cash
+        // repayment is then refused above; a mobile or bank one is recorded after that closing).
+        await bumpCashDayGuard(businessDay, session);
 
         let entry;
         try {
@@ -330,7 +355,9 @@ router.post('/:id/payments', protect, async (req, res, next) => {
             balanceBefore,
             balanceAfter,
             recordedBy: req.user._id,
-            recordedByName: req.user.name
+            recordedByName: req.user.name,
+            date: recordedAt,
+            cashDate
           }], { session });
         } catch (insertError) {
           throw insertError?.code === 11000 ? new PaymentIdTakenError() : insertError;
@@ -380,6 +407,8 @@ router.post('/:id/payments', protect, async (req, res, next) => {
         });
       case 'overpayment':
         return res.status(409).json(OVERPAYMENT);
+      case 'cashDay':
+        return res.status(409).json(outcome.refusal);
       case 'notFound':
         return res.status(404).json(refusePayment('Customer not found.'));
       default:

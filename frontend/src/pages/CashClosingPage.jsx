@@ -11,6 +11,7 @@ import Card from '../components/ui/Card';
 import CardBody from '../components/ui/CardBody';
 import Badge from '../components/ui/Badge';
 import Sheet from '../components/ui/Sheet';
+import { expectedClosingCash, toFiniteAmount } from './cashClosingCalculations.mjs';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -68,7 +69,7 @@ function dateLabel(value) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-function CloseDayForm({ openingCash, netCash, supplierCashPayments, fmt, onSave, onClose, saving }) {
+function CloseDayForm({ openingCash, netCash, customerCashRepayments, customerMobileRepayments, customerBankRepayments, supplierCashPayments, fmt, onSave, onClose, saving }) {
   const { register, handleSubmit, watch, formState: { errors } } = useForm({
     defaultValues: { actualCash: Number.isFinite(netCash) ? netCash.toFixed(2) : '', notes: '' }
   });
@@ -87,6 +88,10 @@ function CloseDayForm({ openingCash, netCash, supplierCashPayments, fmt, onSave,
             <strong className="tabular-nums">{fmt(openingCash || 0)}</strong>
           </div>
           <div className="flex justify-between gap-3 text-sm">
+            <span className="text-[var(--color-text-muted)]">Customer cash repayments</span>
+            <strong className="tabular-nums">{fmt(customerCashRepayments || 0)}</strong>
+          </div>
+          <div className="flex justify-between gap-3 text-sm">
             <span className="text-[var(--color-text-muted)]">Cash supplier payments</span>
             <strong className="tabular-nums">{fmt(supplierCashPayments || 0)}</strong>
           </div>
@@ -94,6 +99,20 @@ function CloseDayForm({ openingCash, netCash, supplierCashPayments, fmt, onSave,
             <span className="text-[var(--color-text-muted)]">Expected closing cash</span>
             <strong className="tabular-nums">{fmt(netCash || 0)}</strong>
           </div>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardBody className="space-y-2 p-3">
+          <div className="flex justify-between gap-3 text-sm">
+            <span className="text-[var(--color-text-muted)]">Customer mobile repayments</span>
+            <strong className="tabular-nums">{fmt(customerMobileRepayments || 0)}</strong>
+          </div>
+          <div className="flex justify-between gap-3 text-sm">
+            <span className="text-[var(--color-text-muted)]">Customer bank repayments</span>
+            <strong className="tabular-nums">{fmt(customerBankRepayments || 0)}</strong>
+          </div>
+          <p className="text-[11px] text-[var(--color-text-muted)]">Reported only: mobile and bank repayments are not counted in expected cash.</p>
         </CardBody>
       </Card>
 
@@ -281,8 +300,12 @@ export default function CashClosingPage() {
   const today = todayQuery.data;
   const closings = closingsQuery.data || [];
   const history = historyQuery.data || [];
-  const supplierCashPayments = Number(today?.cashSupplierPayments) || 0;
-  const netCash = (Number(today?.openingCash) || 0) + (Number(today?.livesCashSales) || 0) - (Number(today?.liveExpenses) || 0) - supplierCashPayments;
+  // The lines shown and the expected-cash total use the same normalization (cashClosingCalculations.mjs).
+  const supplierCashPayments = toFiniteAmount(today?.cashSupplierPayments);
+  const customerCashRepayments = toFiniteAmount(today?.customerCashRepayments);
+  const customerMobileRepayments = toFiniteAmount(today?.customerMobileRepayments); // reported only
+  const customerBankRepayments = toFiniteAmount(today?.customerBankRepayments); // reported only
+  const netCash = expectedClosingCash(today);
   const todayString = today?.date || new Date().toISOString().slice(0, 10);
   const todayClosing = closings.find(item => item.date === todayString);
   const pendingApprovals = useMemo(() => closings.filter(item => item.status === 'pending_approval'), [closings]);
@@ -333,7 +356,7 @@ export default function CashClosingPage() {
         <Metric label="Cash sales" value={money(today?.livesCashSales, fmt)} detail="Cash-paid invoices today" Icon={TrendingUp} tone="green" />
         <Metric label="Recorded expenses" value={money(today?.liveExpenses, fmt)} detail="All expenses recorded today" Icon={TrendingDown} tone="red" />
         <Metric label="Cash supplier payments" value={money(today?.cashSupplierPayments, fmt)} detail="Payments marked as cash" Icon={Truck} tone="red" />
-        <Metric label="Expected cash" value={money(netCash, fmt)} detail="Opening + cash sales − outflows" Icon={Wallet} tone="gold" />
+        <Metric label="Expected cash" value={money(netCash, fmt)} detail="Opening + cash sales + cash repayments − outflows" Icon={Wallet} tone="gold" />
       </section>
 
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border)] bg-white p-3">
@@ -435,6 +458,9 @@ export default function CashClosingPage() {
           key={today?.date || 'closing'}
           openingCash={today?.openingCash}
           netCash={netCash}
+          customerCashRepayments={customerCashRepayments}
+          customerMobileRepayments={customerMobileRepayments}
+          customerBankRepayments={customerBankRepayments}
           supplierCashPayments={supplierCashPayments}
           fmt={fmt}
           saving={closeMutation.isPending}

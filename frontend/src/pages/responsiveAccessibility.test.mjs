@@ -159,5 +159,22 @@ test('product catalogue uses server pagination without changing legacy POS calls
   assert.ok(route.includes('paginationRequested'));
   assert.ok(route.includes('totalPages: Math.max(1, Math.ceil(total / pageSize))'));
   assert.ok(route.includes("findQuery.populate('supplier', 'name')"));
-  assert.ok(route.includes("findQuery.select('name sku barcode price costPrice quantity"));
+  // Changed at C15a (backend/routes/products.js selects by role; before, one literal list). Managers
+  // and admins keep the full list, cost price and supplier included; cashiers (role 'staff') get the
+  // same list without them, and the unpaginated cashier list excludes them as well.
+  const fieldList = name => {
+    const match = route.match(new RegExp(`const ${name} = '([^']*)';`));
+    assert.ok(match, `${name} is defined in backend/routes/products.js`);
+    return match[1].split(' ');
+  };
+  const managementFields = fieldList('MANAGEMENT_LIST_FIELDS');
+  assert.deepEqual(managementFields, ['name', 'sku', 'barcode', 'price', 'costPrice', 'quantity', 'category',
+    'description', 'size', 'color', 'imageUrl', 'lowStockThreshold', 'supplier']);
+  assert.deepEqual(fieldList('CASHIER_LIST_FIELDS'), managementFields.filter(field => !['costPrice', 'supplier'].includes(field)));
+  assert.ok(route.includes('const cashier = isCashier(req.user);'));
+  assert.ok(route.includes('findQuery.select(cashier ? CASHIER_LIST_FIELDS : MANAGEMENT_LIST_FIELDS);'));
+  assert.ok(route.includes('findQuery.select(CASHIER_PRODUCT_EXCLUSION);'));
+  const cashierAccess = read('../backend/utils/cashierAccess.js');
+  assert.ok(cashierAccess.includes("const isCashier = user => user?.role === 'staff';"));
+  assert.ok(cashierAccess.includes("const CASHIER_PRODUCT_EXCLUSION = '-costPrice -supplier';"));
 });

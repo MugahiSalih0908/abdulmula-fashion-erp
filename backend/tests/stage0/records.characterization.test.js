@@ -553,6 +553,12 @@ const OVERPAYMENT = {
   code: 'CUSTOMER_OVERPAYMENT'
 };
 const REUSED_REQUEST = { success: false, message: 'This request ID was already used for a different payment.' };
+// Changed at S0-3 (cashbook): a Cash repayment needs today's cashbook open, as a cash supplier
+// payment does (cashbook.characterization.test.js C13d). Opening an open day is a no-op.
+const openCashDay = async () => {
+  const res = await fx.api(users.admin).post('/api/cashbook/open');
+  assert.ok([200, 201].includes(res.status), `cashbook open: ${res.status}`);
+};
 // A customer's balance, ledger entries and payment audit entries.
 const paymentState = async customer => ({
   creditBalance: (await m.Customer.findById(customer._id).lean()).creditBalance,
@@ -561,6 +567,7 @@ const paymentState = async customer => ({
 });
 
 test('C12 a repayment through POST /api/customers/:id/payments changes the balance, writes one ledger entry and one CUSTOMER_PAYMENT_RECORD together, an overpayment is refused with 409, and the old /pay route is gone (changed at S0-3)', async () => {
+  await openCashDay();
   for (const role of ['staff', 'manager', 'admin']) {
     const client = fx.api(users[role]);
     const userId = String(users[role]._id);
@@ -694,6 +701,7 @@ test('C12d a repeated request ID records one payment: the same request returns t
 });
 
 test('C12e concurrent repayments on one customer leave the exact balance and can never overpay together (S0-3)', async () => {
+  await openCashDay();
   // Two payments that fit together both commit.
   const both = await fx.seedCustomer({ creditBalance: 100 });
   const fitting = await Promise.all([30, 30].map(amount =>
@@ -742,6 +750,7 @@ test('C12f a repayment and its ledger and audit entries commit together: when th
 });
 
 test('C12g repayment arithmetic is exact to the cent: no floating-point residue in balances, ledger entries or the overpayment check (S0-3)', async () => {
+  await openCashDay();
   const pay = async (customer, amount) =>
     fx.api(users.staff).post(paymentsPath(customer), paymentBody({ amount, paymentMethod: 'Cash' }));
 
