@@ -327,30 +327,220 @@ test('C23 manager-created products with a missing, zero or manager-entered cost 
   assert.deepEqual([afterCost.grossProfitAvailable, afterCost.uncostedInvoiceCount], [false, 3]);
 });
 
-test('C11 admin, manager and staff can each PUT protected customer fields: balances are overwritten and the customer can be soft-deleted (changes at S0-2)', async () => {
+// The refusal for any generic customer update outside the approved contact fields (S0-2, C11).
+const CUSTOMER_PROTECTED = {
+  success: false,
+  message: "Only a customer's name, phone, email, address and notes can be updated here.",
+  code: 'CUSTOMER_PROTECTED_FIELDS'
+};
+// A stored customer's contact fields and protected values.
+const customerRecord = async customer => {
+  const stored = await m.Customer.findById(customer._id).lean();
+  return {
+    name: stored.name,
+    phone: stored.phone ?? null,
+    email: stored.email ?? null,
+    address: stored.address ?? null,
+    notes: stored.notes ?? null,
+    creditBalance: stored.creditBalance,
+    totalPurchases: stored.totalPurchases,
+    isDeleted: stored.isDeleted,
+    addedBy: stored.addedBy ? String(stored.addedBy) : null,
+    createdAt: stored.createdAt.toISOString()
+  };
+};
+// [user id, details] of each audit entry with this action for the customer, oldest first.
+const customerAudit = async (customer, action) =>
+  (await m.AuditLog.find({ action, entityId: String(customer._id) }).sort({ _id: 1 }).lean())
+    .map(entry => [String(entry.user), entry.details]);
+
+test('C11 admin, manager and staff can update only a customer\'s contact fields: balances, purchase totals and the deleted flag are refused with 400 CUSTOMER_PROTECTED_FIELDS and audited, and accepted updates record before/after values (changed at S0-2)', async () => {
   for (const role of ['admin', 'manager', 'staff']) {
     const client = fx.api(users[role]);
+    const userId = String(users[role]._id);
     const customer = await fx.seedCustomer({ creditBalance: 250, totalPurchases: 400 });
     const path = `/api/customers/${customer._id}`;
 
     // Stays: approved contact fields can be updated.
-    assert.equal((await client.put(path, { notes: 'Stage 0 synthetic note' })).status, 200, role);
+    const accepted = await client.put(path, { notes: 'Stage 0 synthetic note' });
+    assert.deepEqual([accepted.status, accepted.body.data.notes], [200, 'Stage 0 synthetic note'], role);
+    const afterNote = await customerRecord(customer);
 
+    // Changed at S0-2 (before: 200, and both balances were overwritten with 0).
     const balances = await client.put(path, { creditBalance: 0, totalPurchases: 0 });
-    // CHANGES at S0-2: 400 CUSTOMER_PROTECTED_FIELDS with a CUSTOMER_UPDATE_REJECTED audit entry;
-    // balances unchanged.
-    assert.equal(balances.status, 200, role);
-    assert.deepEqual([balances.body.data.creditBalance, balances.body.data.totalPurchases], [0, 0], role);
+    assert.deepEqual([balances.status, balances.body], [400, CUSTOMER_PROTECTED], role);
 
+    // Changed at S0-2 (before: 200, and the customer disappeared): refused; removing a customer
+    // stays an admin/manager DELETE.
     const hidden = await client.put(path, { isDeleted: true });
-    // CHANGES at S0-2: refused; removing a customer stays an admin/manager DELETE.
-    assert.equal(hidden.status, 200, role);
-    assert.equal((await client.get(path)).status, 404, role);
+    assert.deepEqual([hidden.status, hidden.body], [400, CUSTOMER_PROTECTED], role);
+    assert.equal((await client.get(path)).status, 200, role);
 
-    // CHANGES at S0-2: accepted updates record before/after values in the same transaction.
-    const audit = await m.AuditLog.find({ action: 'CUSTOMER_UPDATE', entityId: String(customer._id) }).lean();
-    assert.deepEqual(audit.map(a => a.details), [undefined, undefined, undefined], role);
+    // Nothing from the refused requests was stored.
+    assert.deepEqual(await customerRecord(customer), afterNote, role);
+    assert.deepEqual([afterNote.creditBalance, afterNote.totalPurchases, afterNote.isDeleted], [250, 400, false], role);
+
+    // Changed at S0-2 (before: no entry): each refusal records CUSTOMER_UPDATE_REJECTED with the
+    // refused field names only, never their values.
+    assert.deepEqual(await customerAudit(customer, 'CUSTOMER_UPDATE_REJECTED'), [
+      [userId, { rejectedFields: ['creditBalance', 'totalPurchases'] }],
+      [userId, { rejectedFields: ['isDeleted'] }]
+    ], role);
+    // Changed at S0-2 (before: every accepted request was audited with no details): the accepted
+    // update records the before/after values of the fields it changed, in the same transaction as
+    // the update (C11c proves the rollback, C11d the retry on a concurrent change).
+    assert.deepEqual(await customerAudit(customer, 'CUSTOMER_UPDATE'), [
+      [userId, { before: { notes: null }, after: { notes: 'Stage 0 synthetic note' } }]
+    ], role);
   }
+});
+
+test('C11b the generic customer update refuses anything outside the contact fields (update operators, pipelines, mixed bodies, ownership and timestamps) and stores nothing from a refused request; every role can still update all contact fields, and creation and retrieval are unchanged (S0-2)', async () => {
+  const admin = fx.api(users.admin);
+  const customer = await fx.seedCustomer({ name: 'Stage 0 C11b customer', creditBalance: 250, totalPurchases: 400 });
+  const id = String(customer._id);
+  const path = `/api/customers/${id}`;
+  const original = await customerRecord(customer);
+
+  const refused = [
+    [{ name: 'Renamed', creditBalance: 0 }, ['creditBalance']], // mixed: the allowed name is not applied either
+    [{ $set: { creditBalance: 0 } }, ['$set']],
+    [{ $inc: { creditBalance: -250, totalPurchases: -400 } }, ['$inc']],
+    [{ $unset: { creditBalance: '' } }, ['$unset']],
+    [[{ $set: { creditBalance: 0, isDeleted: true } }], ['(update is not a JSON object)']], // an update pipeline
+    [{ addedBy: String(users.admin._id) }, ['addedBy']],
+    [{ createdAt: '2020-01-01T00:00:00.000Z', updatedAt: '2020-01-01T00:00:00.000Z' }, ['createdAt', 'updatedAt']],
+    [{ _id: fx.objectId() }, ['_id']],
+    [{ isDeleted: false }, ['isDeleted']]
+  ];
+  for (const [body, fields] of refused) {
+    const label = JSON.stringify(body);
+    const res = await admin.put(path, body);
+    assert.deepEqual([res.status, res.body], [400, CUSTOMER_PROTECTED], label);
+    assert.deepEqual(await customerRecord(customer), original, label);
+    const [latest] = await m.AuditLog.find({ action: 'CUSTOMER_UPDATE_REJECTED', entityId: id }).sort({ _id: -1 }).limit(1).lean();
+    assert.deepEqual(latest?.details, { rejectedFields: fields }, label);
+  }
+  assert.equal(await m.AuditLog.countDocuments({ action: 'CUSTOMER_UPDATE_REJECTED', entityId: id }), refused.length);
+  assert.equal(await m.AuditLog.countDocuments({ action: 'CUSTOMER_UPDATE', entityId: id }), 0);
+
+  // Every role can update every contact field; the schema still trims and lowercases.
+  for (const role of ['admin', 'manager', 'staff']) {
+    const res = await fx.api(users[role]).put(path, {
+      name: `  Stage 0 ${role} name  `, phone: ` +211-${role} `, email: ` ${role.toUpperCase()}@EXAMPLE.INVALID `,
+      address: ' Juba ', notes: ` ${role} note `
+    });
+    assert.equal(res.status, 200, role);
+    const stored = await customerRecord(customer);
+    assert.deepEqual(
+      [stored.name, stored.phone, stored.email, stored.address, stored.notes],
+      [`Stage 0 ${role} name`, `+211-${role}`, `${role}@example.invalid`, 'Juba', `${role} note`], role);
+    assert.deepEqual([stored.creditBalance, stored.totalPurchases, stored.isDeleted, stored.addedBy, stored.createdAt],
+      [250, 400, false, original.addedBy, original.createdAt], role);
+  }
+  const updates = await customerAudit(customer, 'CUSTOMER_UPDATE');
+  assert.deepEqual(updates.map(([user]) => user), ['admin', 'manager', 'staff'].map(role => String(users[role]._id)));
+  assert.deepEqual(updates[0][1], {
+    before: { name: 'Stage 0 C11b customer', phone: null, email: null, address: null, notes: null },
+    after: { name: 'Stage 0 admin name', phone: '+211-admin', email: 'admin@example.invalid', address: 'Juba', notes: 'admin note' }
+  });
+  assert.deepEqual(updates[1][1], { // the address did not change, so it is not recorded
+    before: { name: 'Stage 0 admin name', phone: '+211-admin', email: 'admin@example.invalid', notes: 'admin note' },
+    after: { name: 'Stage 0 manager name', phone: '+211-manager', email: 'manager@example.invalid', notes: 'manager note' }
+  });
+
+  // Stays: the schema still refuses an empty name, and nothing is stored or audited as an update.
+  const beforeEmpty = await customerRecord(customer);
+  assert.equal((await admin.put(path, { name: '' })).status, 400);
+  assert.deepEqual(await customerRecord(customer), beforeEmpty);
+  assert.equal(await m.AuditLog.countDocuments({ action: 'CUSTOMER_UPDATE', entityId: id }), 3);
+
+  // Stays: an unknown or removed customer gets 404, whatever the body, and nothing is audited.
+  const missing = fx.objectId();
+  for (const body of [{ notes: 'x' }, { creditBalance: 0 }]) {
+    const res = await admin.put(`/api/customers/${missing}`, body);
+    assert.deepEqual([res.status, res.body], [404, { success: false, message: 'Customer not found.' }]);
+  }
+  assert.equal(await m.AuditLog.countDocuments({ entityId: missing }), 0);
+  const removed = await fx.seedCustomer();
+  assert.equal((await admin.delete(`/api/customers/${removed._id}`)).status, 200);
+  assert.equal((await admin.put(`/api/customers/${removed._id}`, { isDeleted: false })).status, 404);
+  assert.equal((await m.Customer.findById(removed._id).lean()).isDeleted, true);
+
+  // Stays: creation takes only the contact fields (protected values start at their defaults), and
+  // retrieval is unchanged.
+  const created = await fx.api(users.staff).post('/api/customers', {
+    name: 'Stage 0 created customer', phone: '+211-created', creditBalance: 999, totalPurchases: 999, isDeleted: true
+  });
+  assert.equal(created.status, 201);
+  assert.deepEqual(
+    [created.body.data.name, created.body.data.phone, created.body.data.creditBalance, created.body.data.totalPurchases, created.body.data.isDeleted],
+    ['Stage 0 created customer', '+211-created', 0, 0, false]);
+  const fetched = await fx.api(users.staff).get(`/api/customers/${created.body.data._id}`);
+  assert.deepEqual([fetched.status, fetched.body.data.name], [200, 'Stage 0 created customer']);
+  assert.ok((await fx.api(users.staff).get('/api/customers')).body.data.some(c => c._id === created.body.data._id));
+});
+
+test('C11c an accepted customer update and its CUSTOMER_UPDATE entry commit together: when the audit write fails, the update is rolled back and the client gets the generic 500 (S0-2, ADR-0001 §12.4)', async t => {
+  const customer = await fx.seedCustomer({ name: 'Stage 0 C11c customer', notes: 'C11c note', creditBalance: 250, totalPurchases: 400 });
+  const path = `/api/customers/${customer._id}`;
+  const before = await customerRecord(customer);
+  const update = { name: 'Stage 0 C11c renamed', notes: 'C11c changed note' };
+  const consoleError = t.mock.method(console, 'error', () => {});
+
+  // Every audit write fails, as in T7: a validator on the in-memory test database rejects them all.
+  const db = m.AuditLog.db.db;
+  await db.command({ collMod: 'auditlogs', validator: { $expr: { $eq: [1, 0] } }, validationLevel: 'strict', validationAction: 'error' });
+  let refused;
+  try {
+    refused = await fx.api(users.manager).put(path, update);
+  } finally {
+    await db.command({ collMod: 'auditlogs', validator: {}, validationLevel: 'strict', validationAction: 'error' });
+  }
+
+  assert.deepEqual([refused.status, refused.body],
+    [500, { success: false, message: 'Something went wrong. Check the result before trying again.' }]);
+  assert.deepEqual(await customerRecord(customer), before); // the update was rolled back with the audit write
+  assert.equal(await m.AuditLog.countDocuments({ action: 'CUSTOMER_UPDATE', entityId: String(customer._id) }), 0);
+  const lines = consoleError.mock.calls.map(call => String(call.arguments[0]));
+  assert.ok(lines.some(line => line.includes('"event":"audit.write_failed"') && line.includes('"action":"CUSTOMER_UPDATE"')));
+
+  // With the audit store writable again, the same update commits together with its entry.
+  const accepted = await fx.api(users.manager).put(path, update);
+  assert.equal(accepted.status, 200);
+  const after = await customerRecord(customer);
+  assert.deepEqual([after.name, after.notes, after.creditBalance, after.totalPurchases], ['Stage 0 C11c renamed', 'C11c changed note', 250, 400]);
+  assert.deepEqual(await customerAudit(customer, 'CUSTOMER_UPDATE'), [[String(users.manager._id), {
+    before: { name: 'Stage 0 C11c customer', notes: 'C11c note' },
+    after: { name: 'Stage 0 C11c renamed', notes: 'C11c changed note' }
+  }]]);
+});
+
+test('C11d a change made between the transaction\'s read and its write is never recorded against stale values: the write conflicts, the attempt is retried with a fresh read, and before/after record the values actually replaced (S0-2)', async t => {
+  const customer = await fx.seedCustomer({ name: 'Stage 0 C11d original', notes: 'C11d original note' });
+  const path = `/api/customers/${customer._id}`;
+  const findOneAndUpdate = m.Customer.findOneAndUpdate;
+  let writes = 0;
+  t.mock.method(m.Customer, 'findOneAndUpdate', async function (...args) {
+    writes += 1;
+    if (writes === 1) {
+      // Another writer changes the customer after this attempt's read and before its write.
+      await m.Customer.collection.updateOne({ _id: customer._id },
+        { $set: { name: 'Stage 0 C11d concurrent', notes: 'C11d concurrent note' } });
+    }
+    return findOneAndUpdate.apply(this, args);
+  });
+
+  const res = await fx.api(users.admin).put(path, { name: 'Stage 0 C11d final' });
+
+  assert.equal(res.status, 200);
+  assert.equal(writes, 2); // the first attempt's write conflicted and the transaction was retried
+  const stored = await customerRecord(customer);
+  assert.deepEqual([stored.name, stored.notes], ['Stage 0 C11d final', 'C11d concurrent note']); // the other change survives
+  assert.deepEqual(await customerAudit(customer, 'CUSTOMER_UPDATE'), [[String(users.admin._id), {
+    before: { name: 'Stage 0 C11d concurrent' }, // not the stale 'Stage 0 C11d original'
+    after: { name: 'Stage 0 C11d final' }
+  }]]);
 });
 
 test('C12 staff POST /customers/:id/pay subtracts with no ledger or audit; overpayment and "Infinity" clear the balance (changes at S0-3)', async () => {

@@ -5,7 +5,8 @@ const router   = express.Router();
 const Customer = require('../models/Customer');
 const Invoice  = require('../models/Invoice');
 const { protect, authorize } = require('../middleware/auth');
-const { log }  = require('../utils/auditLogger');
+const { log, recordAudit } = require('../utils/auditLogger');
+const { runTransaction } = require('../utils/transactions');
 const { getPaginationOptions, escapeRegExp } = require('../utils/queryPagination');
 const { invoicesForUser, scopeInvoicesToCashier } = require('../utils/cashierAccess');
 
@@ -106,15 +107,88 @@ router.post('/', protect, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// C11 (Stage 0, S0-2): the generic update accepts only the approved contact fields, for every role.
+// Balances, purchase totals, the deleted flag, ownership, timestamps, update operators ($set, $inc,
+// ...) and update pipelines (an array body) are refused, and nothing from a refused request is
+// stored. Balances change only through sales and repayments; removing a customer stays the
+// admin/manager DELETE below.
+//
+// An accepted update and its CUSTOMER_UPDATE entry commit together in one transaction (ADR-0001
+// §12.4–§12.5): if the audit write fails, the update rolls back. The before/after values come from
+// the customer as read inside that transaction, so a concurrent change makes the write conflict and
+// the attempt is retried with a fresh read, never recorded against stale values. A refusal changes
+// nothing, so it stays a best-effort log() entry outside any transaction.
+const CUSTOMER_PROFILE_FIELDS = Object.freeze(['name', 'phone', 'email', 'address', 'notes']);
+const CUSTOMER_PROTECTED_FIELDS = Object.freeze({
+  success: false,
+  message: "Only a customer's name, phone, email, address and notes can be updated here.",
+  code: 'CUSTOMER_PROTECTED_FIELDS'
+});
+
+// The request fields outside the allowlist; an update that is not a plain object is refused whole.
+const refusedCustomerFields = body => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return ['(update is not a JSON object)'];
+  return Object.keys(body).filter(field => !CUSTOMER_PROFILE_FIELDS.includes(field));
+};
+
 router.put('/:id', protect, async (req, res, next) => {
   try {
-    const customer = await Customer.findOneAndUpdate(
-      { _id: req.params.id, isDeleted: false },
-      req.body,
-      { new: true, runValidators: true }
-    );
+    const current = await Customer.findOne({ _id: req.params.id, isDeleted: false }).lean();
+    if (!current) return res.status(404).json({ success: false, message: 'Customer not found.' });
+
+    const refused = refusedCustomerFields(req.body);
+    if (refused.length) {
+      // The audit entry names the refused fields (at most 20, each at most 64 characters), never
+      // their values.
+      await log({
+        user: req.user,
+        action: 'CUSTOMER_UPDATE_REJECTED',
+        entity: 'Customer',
+        entityId: current._id,
+        details: { rejectedFields: refused.slice(0, 20).map(field => String(field).slice(0, 64)) },
+        req
+      });
+      return res.status(400).json(CUSTOMER_PROTECTED_FIELDS);
+    }
+
+    // Only the allowlisted fields the client sent, always as a plain $set.
+    const update = Object.fromEntries(CUSTOMER_PROFILE_FIELDS
+      .filter(field => Object.hasOwn(req.body, field))
+      .map(field => [field, req.body[field]]));
+
+    const customer = await runTransaction(async session => {
+      // Read again inside the transaction on every attempt: these are the values the update changes.
+      const stored = await Customer.findOne({ _id: current._id, isDeleted: false }).session(session).lean();
+      if (!stored) return null; // removed meanwhile
+      const updated = await Customer.findOneAndUpdate(
+        { _id: current._id, isDeleted: false },
+        { $set: update },
+        { new: true, runValidators: true, session }
+      );
+      if (!updated) return null;
+
+      // Before/after values of the fields this update changed.
+      const before = {};
+      const after = {};
+      for (const field of Object.keys(update)) {
+        const was = stored[field] ?? null;
+        const now = updated[field] ?? null;
+        if (was !== now) {
+          before[field] = was;
+          after[field] = now;
+        }
+      }
+      await recordAudit({
+        user: req.user,
+        action: 'CUSTOMER_UPDATE',
+        entity: 'Customer',
+        entityId: updated._id,
+        details: { before, after },
+        req
+      }, { session });
+      return updated;
+    });
     if (!customer) return res.status(404).json({ success: false, message: 'Customer not found.' });
-    await log({ user: req.user, action: 'CUSTOMER_UPDATE', entity: 'Customer', entityId: customer._id, req });
     res.json({ success: true, data: customer });
   } catch (err) { next(err); }
 });

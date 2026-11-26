@@ -37,7 +37,7 @@ test.before(async () => {
 });
 test.after(fx.stopSuite);
 
-test('C14 a recursive source scan finds 33 literal audit actions, all on the list of 39 that the AuditLog schema uses; the audit helpers forward their caller\'s action (changed at S0-5a)', async t => {
+test('C14 a recursive source scan finds 34 literal audit actions, all on the list of 39 that the AuditLog schema uses; the audit helpers forward their caller\'s action (changed at S0-5a, S0-1 and S0-2)', async t => {
   const { files, actions, labels, nonLiteral } = fx.scanAuditActions();
   const allowed = m.AuditLog.schema.path('action').enumValues;
 
@@ -48,9 +48,10 @@ test('C14 a recursive source scan finds 33 literal audit actions, all on the lis
   // The complete inventory of audit actions written (or queried) as string literals.
   // Changed at S0-1 (C7): invoice deletion is refused, so INVOICE_DELETE_REFUSED replaces
   // INVOICE_DELETE here, and the count stays 33.
+  // Changed at S0-2 (C11): refused customer updates write CUSTOMER_UPDATE_REJECTED, so the count is 34.
   assert.deepEqual([...actions.keys()].sort(), [
     'CASHBOOK_CLOSING_APPROVE', 'CASHBOOK_CLOSING_SUBMIT', 'CASHBOOK_CREATE',
-    'CUSTOMER_CREATE', 'CUSTOMER_DELETE', 'CUSTOMER_UPDATE', 'EXPENSE_CREATE', 'EXPENSE_DELETE',
+    'CUSTOMER_CREATE', 'CUSTOMER_DELETE', 'CUSTOMER_UPDATE', 'CUSTOMER_UPDATE_REJECTED', 'EXPENSE_CREATE', 'EXPENSE_DELETE',
     'INVITATION_CREATED', 'INVITATION_DELETED', 'INVITATION_RESENT', 'INVOICE_CREATE', 'INVOICE_DELETE_REFUSED',
     'LOGIN', 'LOGIN_FAILED', 'LOGOUT', 'OFFLINE_CONFLICT_APPROVE', 'OFFLINE_CONFLICT_REJECT',
     'PRODUCT_CREATE', 'PRODUCT_DELETE', 'PRODUCT_UPDATE',
@@ -69,8 +70,9 @@ test('C14 a recursive source scan finds 33 literal audit actions, all on the lis
   // leave this list in the later Stage 0 commits that write them.
   // Changed at S0-1 (C7): INVOICE_DELETE_REFUSED is now written and has left this list.
   // INVOICE_DELETE is no longer written, but stays on the approved list for historical entries.
+  // Changed at S0-2 (C11): CUSTOMER_UPDATE_REJECTED is now written and has left this list.
   assert.deepEqual(allowed.filter(action => !actions.has(action)), [
-    'INVOICE_DELETE', 'STOCK_ADJUST', 'CUSTOMER_UPDATE_REJECTED',
+    'INVOICE_DELETE', 'STOCK_ADJUST',
     'CUSTOMER_PAYMENT_RECORD', 'CUSTOMER_PAYMENT_REVERSE', 'EXCHANGE_RATE_UPDATE'
   ]);
 
