@@ -11,7 +11,9 @@ const StockMovement = require('../models/StockMovement');
 const CashBook = require('../models/CashBook');
 const CashClosing = require('../models/CashClosing');
 const { protect, authorize } = require('../middleware/auth');
-const { log } = require('../utils/auditLogger');
+const { log, recordAudit } = require('../utils/auditLogger');
+const { runTransaction } = require('../utils/transactions');
+const { claimLiveSupplier } = require('../utils/supplierGuard');
 const {
   calculatePurchaseOrderTotals,
   normalizeSupplierPayment,
@@ -24,6 +26,13 @@ const sendValidationError = (res, error) => res.status(error.statusCode || 400).
   success: false,
   message: error.message
 });
+
+// C17: a refusal thrown inside a runTransaction() callback, so the transaction aborts and the
+// supplier claim (utils/supplierGuard.js) rolls back. In the routes that use runTransaction(), only a
+// 4xx refusal is answered here; every other error, including the 503 runTransaction() throws when
+// retries run out, goes to the error handler, which sends it and writes its log line.
+const refusal = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+const isRefusal = error => Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
 
 const resolveOrderLines = async (items, session) => {
   const totals = calculatePurchaseOrderTotals(items);
@@ -114,6 +123,10 @@ router.get('/:id', async (req, res, next) => {
 });
 
 /* ── POST /api/purchase-orders ────────────────────────────────── */
+// C17: the supplier claim (utils/supplierGuard.js), the order and PURCHASE_ORDER_CREATE commit
+// together in one transaction (ADR-0001 §12.4–§12.5). A supplier deleted before or while the order
+// is created gives 404 and no order; an audit-write failure leaves no order. The refusals, their
+// messages and their order are unchanged.
 router.post('/', async (req, res, next) => {
   try {
     const { supplierId, items, discount, note } = req.body || {};
@@ -121,98 +134,110 @@ router.post('/', async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Choose a valid supplier.' });
     }
 
-    const supplier = await Supplier.findOne({ _id: supplierId, isDeleted: { $ne: true } });
-    if (!supplier) return res.status(404).json({ success: false, message: 'Supplier not found.' });
+    const po = await runTransaction(async session => {
+      const supplier = await claimLiveSupplier(supplierId, session);
+      if (!supplier) throw refusal(404, 'Supplier not found.');
 
-    const totals = calculatePurchaseOrderTotals(items, discount);
-    if (String(note || '').trim().length > 400) {
-      return res.status(400).json({ success: false, message: 'Purchase order note must be 400 characters or fewer.' });
-    }
+      const totals = calculatePurchaseOrderTotals(items, discount);
+      if (String(note || '').trim().length > 400) {
+        throw refusal(400, 'Purchase order note must be 400 characters or fewer.');
+      }
 
-    const { lineItems } = await resolveOrderLines(totals.items);
-    const po = await PurchaseOrder.create({
-      supplier: supplier._id,
-      supplierName: supplier.name,
-      items: lineItems,
-      subtotal: totals.subtotal,
-      discount: totals.discount,
-      grandTotal: totals.grandTotal,
-      amountPaid: 0,
-      balanceDue: totals.grandTotal,
-      status: 'draft',
-      note: String(note || '').trim(),
-      createdBy: req.user._id
-    });
+      const { lineItems } = await resolveOrderLines(totals.items, session);
+      // A new document on every attempt: nothing from an aborted attempt is reused.
+      const [created] = await PurchaseOrder.create([{
+        supplier: supplier._id,
+        supplierName: supplier.name,
+        items: lineItems,
+        subtotal: totals.subtotal,
+        discount: totals.discount,
+        grandTotal: totals.grandTotal,
+        amountPaid: 0,
+        balanceDue: totals.grandTotal,
+        status: 'draft',
+        note: String(note || '').trim(),
+        createdBy: req.user._id
+      }], { session });
 
-    await log({
-      user: req.user,
-      action: 'PURCHASE_ORDER_CREATE',
-      entity: 'PurchaseOrder',
-      entityId: po._id,
-      details: { poNumber: po.poNumber, grandTotal: po.grandTotal },
-      req
+      await recordAudit({
+        user: req.user,
+        action: 'PURCHASE_ORDER_CREATE',
+        entity: 'PurchaseOrder',
+        entityId: created._id,
+        details: { poNumber: created.poNumber, grandTotal: created.grandTotal },
+        req
+      }, { session });
+      return created;
     });
 
     res.status(201).json({ success: true, data: po, message: 'Draft purchase order created.' });
   } catch (error) {
-    if (error.statusCode) return sendValidationError(res, error);
+    if (isRefusal(error)) return sendValidationError(res, error);
     next(error);
   }
 });
 
 /* ── PUT /api/purchase-orders/:id – draft only, admin only ────── */
+// C17: one transaction loads the draft, claims the target supplier (the current one when no
+// supplierId is sent, so a draft of a deleted supplier can only be moved to a live one), saves the
+// draft and records PURCHASE_ORDER_UPDATE; an audit-write failure leaves the draft unchanged. The
+// previous supplier is not claimed: moving a draft away from it cannot link anything to it. The
+// refusals, their messages and their order are unchanged.
 router.put('/:id', authorize('admin'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid purchase order ID.' });
     }
 
-    const po = await PurchaseOrder.findById(req.params.id);
-    if (!po) return res.status(404).json({ success: false, message: 'Purchase order not found.' });
-    if (po.status !== 'draft' || po.payments?.length) {
-      return res.status(409).json({ success: false, message: 'Only unpaid draft purchase orders can be edited.' });
-    }
+    const po = await runTransaction(async session => {
+      // Loaded inside the transaction on every attempt, so a retry never reuses a document.
+      const order = await PurchaseOrder.findById(req.params.id).session(session);
+      if (!order) throw refusal(404, 'Purchase order not found.');
+      if (order.status !== 'draft' || order.payments?.length) {
+        throw refusal(409, 'Only unpaid draft purchase orders can be edited.');
+      }
 
-    const supplierId = req.body?.supplierId || String(po.supplier);
-    if (!mongoose.isValidObjectId(supplierId)) {
-      return res.status(400).json({ success: false, message: 'Choose a valid supplier.' });
-    }
-    const supplier = await Supplier.findOne({ _id: supplierId, isDeleted: { $ne: true } });
-    if (!supplier) return res.status(404).json({ success: false, message: 'Supplier not found.' });
+      const supplierId = req.body?.supplierId || String(order.supplier);
+      if (!mongoose.isValidObjectId(supplierId)) throw refusal(400, 'Choose a valid supplier.');
+      const supplier = await claimLiveSupplier(supplierId, session);
+      if (!supplier) throw refusal(404, 'Supplier not found.');
 
-    const items = req.body?.items || po.items.map(item => ({
-      productId: String(item.product),
-      quantity: item.quantity,
-      unitCost: item.unitCost
-    }));
-    const totals = calculatePurchaseOrderTotals(items, req.body?.discount ?? po.discount);
-    const note = req.body?.note === undefined ? po.note : String(req.body.note || '').trim();
-    if (note.length > 400) {
-      return res.status(400).json({ success: false, message: 'Purchase order note must be 400 characters or fewer.' });
-    }
-    const { lineItems } = await resolveOrderLines(totals.items);
+      const items = req.body?.items || order.items.map(item => ({
+        productId: String(item.product),
+        quantity: item.quantity,
+        unitCost: item.unitCost
+      }));
+      const totals = calculatePurchaseOrderTotals(items, req.body?.discount ?? order.discount);
+      const note = req.body?.note === undefined ? order.note : String(req.body.note || '').trim();
+      if (note.length > 400) {
+        throw refusal(400, 'Purchase order note must be 400 characters or fewer.');
+      }
+      const { lineItems } = await resolveOrderLines(totals.items, session);
 
-    po.supplier = supplier._id;
-    po.supplierName = supplier.name;
-    po.items = lineItems;
-    po.subtotal = totals.subtotal;
-    po.discount = totals.discount;
-    po.grandTotal = totals.grandTotal;
-    po.balanceDue = totals.grandTotal;
-    po.note = note;
-    await po.save();
+      order.supplier = supplier._id;
+      order.supplierName = supplier.name;
+      order.items = lineItems;
+      order.subtotal = totals.subtotal;
+      order.discount = totals.discount;
+      order.grandTotal = totals.grandTotal;
+      order.balanceDue = totals.grandTotal;
+      order.note = note;
+      await order.save({ session });
 
-    await log({
-      user: req.user,
-      action: 'PURCHASE_ORDER_UPDATE',
-      entity: 'PurchaseOrder',
-      entityId: po._id,
-      details: { poNumber: po.poNumber },
-      req
+      await recordAudit({
+        user: req.user,
+        action: 'PURCHASE_ORDER_UPDATE',
+        entity: 'PurchaseOrder',
+        entityId: order._id,
+        details: { poNumber: order.poNumber },
+        req
+      }, { session });
+      return order;
     });
+
     res.json({ success: true, data: po, message: 'Draft purchase order updated.' });
   } catch (error) {
-    if (error.statusCode) return sendValidationError(res, error);
+    if (isRefusal(error)) return sendValidationError(res, error);
     next(error);
   }
 });
@@ -245,19 +270,31 @@ router.delete('/:id', authorize('admin'), async (req, res, next) => {
 });
 
 /* ── PATCH /api/purchase-orders/:id/order – draft to ordered ─── */
+// C17: marking a draft as ordered turns it into an obligation to its supplier, so the supplier is
+// claimed in the same transaction (utils/supplierGuard.js). A draft whose supplier was deleted
+// (before C17, when deletion had no checks) gets 404 "Supplier not found." and stays a draft, and a
+// deletion of the supplier at the same moment is serialized with it. PURCHASE_ORDER_ORDERED stays
+// the best-effort log() after the commit, as before (it moves into the transaction with
+// S0-5b-backend, ADR-0001 §12.10).
 router.patch('/:id/order', async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Invalid purchase order ID.' });
     }
-    const po = await PurchaseOrder.findById(req.params.id);
-    if (!po) return res.status(404).json({ success: false, message: 'Purchase order not found.' });
-    if (po.status !== 'draft') {
-      return res.status(409).json({ success: false, message: 'Only draft purchase orders can be marked as ordered.' });
-    }
+    const po = await runTransaction(async session => {
+      // Loaded inside the transaction on every attempt, so a retry never reuses a document.
+      const order = await PurchaseOrder.findById(req.params.id).session(session);
+      if (!order) throw refusal(404, 'Purchase order not found.');
+      if (order.status !== 'draft') {
+        throw refusal(409, 'Only draft purchase orders can be marked as ordered.');
+      }
+      if (!(await claimLiveSupplier(order.supplier, session))) throw refusal(404, 'Supplier not found.');
 
-    po.status = 'ordered';
-    await po.save();
+      order.status = 'ordered';
+      await order.save({ session });
+      return order;
+    });
+
     await log({
       user: req.user,
       action: 'PURCHASE_ORDER_ORDERED',
@@ -268,6 +305,7 @@ router.patch('/:id/order', async (req, res, next) => {
     });
     res.json({ success: true, data: po, message: 'Purchase order marked as ordered.' });
   } catch (error) {
+    if (isRefusal(error)) return sendValidationError(res, error);
     next(error);
   }
 });
@@ -317,7 +355,30 @@ router.patch('/:id/receive', async (req, res, next) => {
       supplier.debtBalance = Number(supplier.debtBalance || 0) + Number(po.balanceDue || 0);
       await supplier.save({ session });
 
-      po.status = 'received';
+      // C17 F-1 (Option A, approved by the owner on 28 November 2026): receiving settles an order
+      // with nothing left to pay, without recording a payment (no payment entry, cash movement or
+      // SUPPLIER_PAYMENT). The decision uses the order's figures as stored, read again here without
+      // Mongoose's casting and schema defaults, so a missing, null, non-numeric or non-finite
+      // figure can never count as 0. The order is settled only when:
+      //  * grandTotal, amountPaid and balanceDue are each a finite number, not below 0;
+      //  * the total less payments is not below 0 before rounding: an overpaid order is never
+      //    settled, even when it is overpaid by less than half a cent, which roundMoney() would
+      //    turn into -0, a value equal to 0;
+      //  * the total less payments and the stored balance due both round to 0.
+      // Every other order stays 'received': a positive balance (0.01 included), and an overpaid,
+      // inconsistent or malformed record, which a person must reconcile.
+      const stored = await PurchaseOrder.findById(po._id)
+        .select('grandTotal amountPaid balanceDue')
+        .session(session)
+        .lean();
+      const isStoredAmount = value => Number.isFinite(value) && value >= 0;
+      const outstanding = isStoredAmount(stored?.grandTotal) && isStoredAmount(stored?.amountPaid)
+        ? stored.grandTotal - stored.amountPaid
+        : Number.NaN;
+      const nothingLeftToPay =
+        Number.isFinite(outstanding) && outstanding >= 0 && roundMoney(outstanding) === 0 &&
+        isStoredAmount(stored?.balanceDue) && roundMoney(stored.balanceDue) === 0;
+      po.status = nothingLeftToPay ? 'paid' : 'received';
       po.receivedAt = new Date();
       await po.save({ session });
       receivedOrder = po;

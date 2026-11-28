@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Accepted for planning. Implementation is approved change by change: every Stage 0 commit needs the owner's approval of its exact diff. Amendment 1 (§12, the S0-5 decisions of 23–24 November 2026) was accepted by the owner on 24 November 2026 as the approved S0-5 architecture and implementation plan. It authorizes the plan only (§12). Amendment 2 (§13, 26 November 2026) records the S0-3 customer-repayment and cash-closing implementation. Amendment 2 is accepted: the owner accepted it on 26 November 2026 (§13.10). |
+| Status | Accepted for planning. Implementation is approved change by change: every Stage 0 commit needs the owner's approval of its exact diff. Amendment 1 (§12, the S0-5 decisions of 23–24 November 2026) was accepted by the owner on 24 November 2026 as the approved S0-5 architecture and implementation plan. It authorizes the plan only (§12). Amendment 2 (§13, 26 November 2026) records the S0-3 customer-repayment and cash-closing implementation. Amendment 2 is accepted: the owner accepted it on 26 November 2026 (§13.10). Amendment 3 (§14, 27 November 2026) records the C17 supplier debt and deletion protection, which exists only as uncommitted changes in the working tree. Amendment 3 is accepted: the owner accepted it on 27 November 2026 (§14.13). On 28 November 2026 the owner approved the F-1 receiving rule and its balance cross-check, and deferred the product cost policy to S0-4 (§14.14). Neither the acceptance nor these decisions authorize commits, pushes, merges, deployment, migrations or production data changes. |
 | Decision date | 23 November 2026 |
 | Decided by | Business and platform owner |
 | Applies to | Abdulmula Fashion ERP: backend API, PWA/POS frontend and offline sales |
@@ -195,6 +195,7 @@ Each later commit adds these tests in the same commit, and updates the character
 - The test harness runs an in-memory MongoDB 8.0.38 replica set. Production behaviour can differ from local test results, so a passing local test is not a production verification.
 - Amendment 1 records the S0-5 rollout, offline-database and rollback risks in §12.17.
 - Amendment 2 records the S0-3 risks in §13.8.
+- Amendment 3 records the C17 risks in §14.11.
 
 ## 11. References
 
@@ -207,6 +208,8 @@ Each later commit adds these tests in the same commit, and updates the character
 - Dexie 3.2.7, `dist/dexie.js`: how the offline database is opened and versioned (§12.13).
 - `backend/tests/stage0/cashbook.characterization.test.js` (C13–C13t), `backend/tests/stage0/records.characterization.test.js` (C12–C12g) and `frontend/src/pages/cashClosingPreview.test.mjs`: the S0-3 tests (§13.9).
 - Mongoose 8.24.10, `lib/mongoose.js`: `autoCreate` is on by default, so a model creates its collection at start-up unless it turns that off (§13.6).
+- `backend/tests/stage0/supplierGuard.test.js` (SG1–SG24, SG2b–SG2e and SG5b–SG5f) and C17 in `backend/tests/stage0/records.characterization.test.js`: the C17 tests, uncommitted (§14.12).
+- Mongoose 8.24.10, `lib/connection.js` (the native `Date` snapshot, lines 31–33, and the `readyState` staleness check, lines 117–132) and `lib/drivers/node-mongodb-native/connection.js` (the heartbeat timestamp, lines 500–507): the cause of the separate test-harness change (§14.9).
 
 ## 12. Amendment 1 (24 November 2026): S0-5 audit, transactions and request identities
 
@@ -1362,3 +1365,443 @@ git diff --check
 - This amendment: proposed on 26 November 2026, and accepted by the owner on 26 November 2026. Its open items are in §13.7.
 
 This amendment records implemented rules and open items. It doesn't replace the approval of any push, merge, deployment or later diff.
+
+## 14. Amendment 3 (27 November 2026): C17 supplier debt and deletion protection
+
+| | |
+|---|---|
+| Status | Accepted by the owner on 27 November 2026. It records the C17 implementation, which exists only as uncommitted changes in the working tree of branch `stabilization/cashier-access-2026-11-25` at HEAD `0b352ac`. None of it is committed. Acceptance records these rules as the approved C17 behaviour and accepts the temporary exception to D2 in §14.7. On 28 November 2026 the owner approved the F-1 receiving rule and its balance cross-check, and deferred the product cost policy to S0-4 (§14.14). Neither the acceptance nor these decisions authorize staging, commits, pushes, merges, deployment, migrations, production collection or index creation, production data changes or hosting changes, and each of these still needs separate approval. |
+| Records | Supplier profile protection; guarded soft deletion of suppliers; the supplier concurrency guard (`relationRevision`); transactional purchase-order creation, draft editing and reassignment, and mark-ordered; and the F-1 rule that settles a purchase order with nothing left to pay when its goods are received (§14.14). Built to the owner's C17 rules (Q1–Q8, 26–27 November 2026), the debt-balance validation the owner requested on 27 November 2026 and the owner's F-1 decisions of 28 November 2026 |
+| Decided by | Business and platform owner (requirements and acceptance) |
+| Applies to | `PUT` and `DELETE /api/suppliers/:id`; `POST /api/purchase-orders`; `PUT /api/purchase-orders/:id`; `PATCH /api/purchase-orders/:id/order`; `PATCH /api/purchase-orders/:id/receive` (the F-1 status rule only); the `Supplier` model; `backend/utils/supplierGuard.js` |
+| Does not authorize | Staging or committing any file, pushing, merging, deployment, data migration, creating a production collection or index, repairing or changing existing supplier or purchase-order records, or any Render, Vercel, Atlas or environment-variable change |
+
+### 14.1 Scope and affected provisions
+
+**Accepted, not committed.** This amendment records work that exists only as uncommitted changes in the working tree. No C17 commit exists. The C17 change consists of these six paths:
+
+- `backend/models/Supplier.js`;
+- `backend/routes/suppliers.js`;
+- `backend/routes/purchaseOrders.js`;
+- `backend/utils/supplierGuard.js` (new);
+- `backend/tests/stage0/records.characterization.test.js` (C17);
+- `backend/tests/stage0/supplierGuard.test.js` (new).
+
+F-1 (§14.14) adds no path: its rule is in `backend/routes/purchaseOrders.js`, and its tests, SG5b–SG5f, are in `backend/tests/stage0/supplierGuard.test.js`.
+
+The test-infrastructure change to `backend/tests/stage0/fixtures.js` is not one of these paths. It is committed separately, in commit `6e63e3337a1311b24b03c38d8684bee16d900675`, which comes before any C17 commit and stays separate from the C17 implementation commit (§14.9).
+
+Two other working-tree edits are unrelated to C17 and not part of it: formatting in `backend/tests/stage0/cashbook.characterization.test.js` (a space inside two empty function bodies, and one object literal wrapped over more lines) and a blank first line in `frontend/src/pages/CashClosingPage.jsx`. Neither changes behaviour. Neither belongs in a C17 commit.
+
+This amendment changes only these provisions:
+
+1. **Status row at the top of this ADR:** adds a pointer to this amendment and its status.
+2. **§10, risks:** adds a pointer to the C17 risks in §14.11.
+3. **§11, references:** adds the C17 tests (§14.12) and the Mongoose sources behind the separate test-harness change (§14.9).
+
+It reads these provisions as follows, without changing their text:
+
+- **§6.2, supplier updates:** delivered by C17 (§14.2), not with S0-2.
+- **§6.3 and §12.3, commit order:** C17 is a further Stage 0 change. Where its commit goes among the remaining commits is the owner's decision.
+- **D2 and §12.3:** purchase-order creation is converted to `runTransaction()` before request identities exist. This is the temporary exception in §14.7. It doesn't cancel D2 or any S0-5b requirement.
+- **D5:** supplier deletion stays the best-effort `log()`, because a deletion is allowed only when it changes no debt, payment or other financial record (§14.3).
+- **§12.4, last paragraph:** receive and pay keep their existing `session.withTransaction()` and post-commit `log()`. Pay is unchanged; receive's only change is the F-1 status rule (§14.14). Both still move to `runTransaction()` in S0-5b-backend.
+- **§12.5, "converted financial routes use `recordAudit()`":** applies now to purchase-order creation, draft editing and reassignment, and the supplier profile update. Mark-ordered runs in a transaction but keeps its post-commit `log()` until S0-5b-backend (§14.5).
+- **§12.10:** purchase-order create, update and order already run in `runTransaction()`. S0-5b-backend still owes the work in §14.8. Its receive row requires cost prices to change only once. It doesn't choose a costing method: the product cost policy is deferred to S0-4 (§14.10, §14.14).
+- **§12.16, "not changed by any S0-5 commit":** `routes/suppliers.js` is still not part of S0-5. C17 changes it.
+- **§12.17, the 503 risk on receive and pay:** extends to the five C17 transactional routes (§14.6, §14.11).
+- **§13.1, "S0-2 and S0-4 are only partly committed (C17 and C23 still record today's behaviour)":** stays accurate for the committed history until C17 is committed. The working-tree C17 test records the new behaviour.
+
+Every other provision stays in force, including AD-18, D12, the security and data-preservation rules (§8) and the approval records of Amendments 1 and 2 (§12.20, §13.10).
+
+### 14.2 A. Supplier profile update
+
+`PUT /api/suppliers/:id` stays open to admins and managers. Staff get 403, as before.
+
+- **Accepted:** only the six profile fields `name`, `phone`, `email`, `address`, `company` and `notes`, each as a string, with at least one present.
+- **Refused** with 400 and the body `{ success: false, message: "Only a supplier's name, phone, email, address, company and notes can be updated here.", code: 'SUPPLIER_PROTECTED_FIELDS' }`:
+  - any other field, including `debtBalance`, `isDeleted`, `addedBy`, `_id`, `__v`, `createdAt`, `updatedAt` and `relationRevision`;
+  - update operators such as `$set`, `$inc`, `$unset`, `$rename` and `$setOnInsert`;
+  - update pipelines and other array bodies, and a body that isn't a JSON object;
+  - a mix of profile and protected fields;
+  - a non-string value, including `null`;
+  - an empty update.
+
+  The check runs before the supplier is read. A refused request changes nothing and isn't audited, because no audit action exists for a refusal.
+- **An accepted update** runs in `runTransaction()`. The live supplier is read through the session, the fields are set with schema validation, and `SUPPLIER_UPDATE` records the before and after values of the changed fields only, through `recordAudit()` in the same transaction.
+- A missing or deleted supplier gets 404.
+
+### 14.3 B. Supplier deletion
+
+`DELETE /api/suppliers/:id` stays admin-only (managers and staff get 403) and soft: the supplier document is kept, with `isDeleted: true`. These steps run in one `runTransaction()`:
+
+1. **Claim** the live supplier (§14.4). An unknown or already deleted supplier gets 404 with `{ success: false, message: 'Supplier not found.' }`. A repeated deletion therefore returns 404 and writes no second `SUPPLIER_DELETE`.
+2. **Validate the stored debt balance, before rounding.** It must be a JavaScript number, finite and at least 0. A missing, `NaN`, infinite, negative or non-number balance stops the deletion with an internal error inside the transaction:
+   - the response is the generic 500;
+   - nothing is deleted and the claim rolls back;
+   - no `SUPPLIER_DELETE` is written;
+   - the error handler's safe log line names the error `InvalidDebtBalanceError`.
+3. **Debt, before open orders.** When `roundMoney(debtBalance) > 0`, the response is 409 with the message "This supplier still has an unpaid balance. Settle it before deleting the supplier." The approved boundary: 0.004 rounds to 0 and permits deletion; 0.005 rounds to 0.01 and blocks it.
+4. **Open orders.** Any order of the supplier in `draft`, `ordered`, `received` or `partial` gives 409 with the message "This supplier has open purchase orders. Receive and pay them, or delete unpaid drafts, before deleting the supplier." A `paid` order doesn't block. An order received with nothing left to pay becomes `paid` (F-1, §14.14), so on its own it doesn't block either.
+5. **Soft delete:** `isDeleted: true`. Exactly one document must change.
+
+**After the transaction:**
+- Every refusal is thrown inside the transaction, so the claim rolls back with it.
+- `SUPPLIER_DELETE` is written by `log()` after the commit (D5), so a retried transaction can't write it twice.
+- Historical orders keep their supplier link and still show the supplier's name.
+- Reports keep counting the debt of deleted suppliers: deletion never cancels a liability.
+
+**Suppliers deleted before C17,** when deletion had no checks:
+
+- Their existing ordered, received and partly paid orders stay receivable and payable. Receive and pay look up the supplier without an `isDeleted` filter.
+- No new order can be created for them, and no draft can be moved to them (404).
+- Their existing drafts can't be marked ordered or edited in place (404, "Supplier not found."). A draft can be moved to a live supplier, or an admin can delete it through the existing draft deletion, `DELETE /api/purchase-orders/:id`, which accepts unpaid drafts only.
+
+`Product.supplier` references are informational and outside C17.
+
+### 14.4 C. Supplier concurrency guard
+
+**The field.** `Supplier.relationRevision` is declared as `{ type: Number, select: false }`:
+- no default, no `required` and no index;
+- never accepted from a request and never returned in a response;
+- a new supplier doesn't carry it until its first claim.
+
+**The claim.** `claimLiveSupplier(supplierId, session)` in `backend/utils/supplierGuard.js`:
+- refuses to run without an active transaction session;
+- performs one conditional, atomic `findOneAndUpdate`: it matches `_id` with `isDeleted` not `true`, and applies `$inc: { relationRevision: 1 }`;
+- uses `timestamps: false`, so `updatedAt` doesn't change;
+- returns only `_id`, `name` and `debtBalance`, or `null` for a deleted or unknown supplier, in which case nothing is written.
+
+**Who claims:**
+- supplier deletion;
+- purchase-order creation;
+- draft editing and reassignment, which claim the target supplier even when it doesn't change. The previous supplier isn't claimed: moving a draft away links nothing to it;
+- mark-ordered.
+
+**Who doesn't claim:**
+- receive and pay: they settle existing obligations and already write the supplier's debt in their own transaction. A receipt with nothing left to pay changes no supplier field only when the supplier's stored debt is a valid number (finite and not below 0, as in §14.3, step 2) and the order's stored balance due is exactly 0 (§14.14);
+- draft deletion;
+- the supplier profile update.
+
+**The guarantee.**
+- Every claiming transaction writes the same supplier document, so snapshot isolation never lets two of them commit concurrently.
+- The later one gets a write conflict, and `runTransaction()` retries it with a fresh snapshot. The retry sees either the deletion (404) or the new or advanced open order (409).
+- Deletion is therefore serialized against purchase-order creation, target reassignment, draft editing and mark-ordered. No open order can be created or advanced against a supplier deleted through this route.
+- A transaction that can't win within its 3 attempts returns 503 and writes nothing.
+
+`$inc` is required: a `$set` of an unchanged value writes nothing and so never conflicts.
+
+No new database index, collection or migration is authorized by this amendment, and no existing document is backfilled. Each supplier's first claim creates the field.
+
+### 14.5 D. Transaction boundaries and audit guarantees
+
+| Route | Transaction | Claim | Audit |
+|---|---|---|---|
+| `POST /api/purchase-orders` | `runTransaction()`; the supplier-ID format check runs before it | yes | `PURCHASE_ORDER_CREATE` through `recordAudit()`, inside the transaction |
+| `PUT /api/purchase-orders/:id` (draft editing and reassignment) | `runTransaction()`; the order-ID format check runs before it | the target supplier | `PURCHASE_ORDER_UPDATE` through `recordAudit()`, inside the transaction |
+| `PUT /api/suppliers/:id` | `runTransaction()` | no | `SUPPLIER_UPDATE` through `recordAudit()`, inside the transaction |
+| `PATCH /api/purchase-orders/:id/order` (mark-ordered) | `runTransaction()` | yes | `PURCHASE_ORDER_ORDERED` through the post-commit `log()`, a temporary exception that remains until S0-5b-backend (§14.8) |
+| `DELETE /api/suppliers/:id` | `runTransaction()` | yes | `SUPPLIER_DELETE` through the post-commit `log()`, which remains under D5 |
+| Receive and pay | the existing `session.withTransaction()`, unchanged; receive applies the F-1 status rule inside it (§14.14) | no | the existing post-commit `log()`, unchanged: one `PURCHASE_ORDER_RECEIVE`, and no `SUPPLIER_PAYMENT` for an order settled on receipt; pending S0-5b-backend (§14.8) |
+
+**In the transactional-audit routes** (purchase-order creation, draft editing and reassignment, and the supplier profile update), an audit-write failure rolls back the business operation, including the supplier claim, and returns the generic 500 (D9).
+
+**In the post-commit `log()` routes,** a failed log write leaves the committed change without an audit entry, as before C17.
+
+**Rules for every C17 transaction callback:**
+
+- Documents are reloaded on every attempt, and every read and write that the C17 route code issues goes through the session (MR-7). One query in the C17 creation workflow doesn't. `POST /api/purchase-orders` creates the order inside `runTransaction()` with the session, but that save runs the `PurchaseOrder` model's pre-save hook (`backend/models/PurchaseOrder.js`, unchanged by C17). The hook numbers a new order with a `countDocuments()` that doesn't pass the session, and nothing adds it: the backend doesn't enable Mongoose's `transactionAsyncLocalStorage`. The insert, the supplier claim and `PURCHASE_ORDER_CREATE` stay in the transaction; only the count runs outside it, so it isn't read from the transaction's snapshot. It runs again on every attempt, because each attempt saves a new document, and it runs only when a new order is saved, never for draft editing, mark-ordered, receive or pay. Count-based numbering can issue duplicate numbers whether or not the count uses the session; those collisions are recorded in §14.10 (S0-6). Found by inspection; no test covers the count's session.
+- No `log()`, email or external call runs inside the callback (D11, MR-8).
+- Refusals keep their existing status, message and order.
+- Only 4xx refusals are answered by the route. Everything else, including the transaction 503s, reaches the error handler and its D22 log line.
+
+### 14.6 E. Failure and retry semantics
+
+| Outcome | Response | Written |
+|---|---|---|
+| A business refusal (400, 404 or 409) | the existing body | nothing; the claim rolls back |
+| An invalid stored debt balance on deletion | generic 500 | nothing |
+| An audit write fails in a transactional-audit route | generic 500 | nothing |
+| A write conflict that a retry resolves | the normal result, on fresh data | once |
+| Attempts exhausted | 503, "The system is busy. Please try again." | nothing |
+| Commit result still unknown | 503, "This change could not be confirmed. Check before trying again." | unknown |
+| A purchase-order number that collides with a committed order | 400, as before C17 (until S0-6) | nothing |
+
+**An unknown commit result is never safe to retry blindly.** The change may already be committed. Check the current state before sending the request again: whether the draft exists, or whether the edit, the order or the deletion took effect. For purchase-order creation, a blind resend can create a duplicate draft (§14.7).
+
+### 14.7 F. Temporary exception to D2
+
+- **Why the exception.** D2 requires request identities before any non-idempotent create route is converted. C17 converts purchase-order creation earlier, because supplier deletion and purchase-order creation must share the supplier concurrency guard (§14.4), which only a transaction provides. Without the conversion, a deletion could commit while an order for that supplier is being created.
+- **The temporary risk.** An unknown-commit response, or a lost success response, followed by a resend can create a duplicate draft purchase order.
+  - The draft has no stock, debt or cash effect, and an admin can delete an unpaid draft.
+  - The duplicate stays until someone notices it.
+  - An unknown-commit response is never safe to retry blindly (§14.6).
+- **The requirement.** Before production use of the C17 purchase-order creation, S0-5b-backend must add its request identity and duplicate protection (§14.8, items 1 and 2).
+- **Temporary only.** The exception cancels neither D2 nor any requirement in §12 or §14.8.
+
+### 14.8 G. Required S0-5b work
+
+S0-5b-backend keeps every requirement of §12. For the routes C17 touches, it must also:
+
+1. **Request identity for purchase-order creation.** Add request identity and duplicate protection as in §12.8, so that a resend returns the recorded order or applies the creation exactly once. The supplier claim, the order, the request record and `recordAudit()` stay in one transaction.
+2. **Lookup order.** Run the request-record lookup (§12.8, step 5) before the supplier claim and before every state check. A replay after the supplier was deleted, or after any other state change, then returns the duplicate, as §12.8 requires.
+3. **Correction C for draft replays.** An identical draft replay saves nothing and writes no audit entry (§12.10, I8). Include the decision on whether an identical replay skips the supplier claim, so that its counter is unchanged too.
+4. **Mark-ordered audit.** Move `PURCHASE_ORDER_ORDERED` into the transaction, through `recordAudit()`.
+5. **Receive and pay.** Convert them from `session.withTransaction()` to `runTransaction()`, with `PURCHASE_ORDER_RECEIVE` and `SUPPLIER_PAYMENT` recorded through `recordAudit()` inside the transaction. Reload documents on every attempt, return results from the callback, and keep each supplier-debt write in the same transaction. Keep the F-1 rule, its balance cross-check and its boundary (§14.14) with SG5b–SG5f. Address the supplier-debt effect of receiving an order whose stored `balanceDue` is missing, and decide how receive and pay treat a stored debt balance that isn't a finite, non-negative number (§14.10).
+6. **Draft deletion.** Convert `DELETE /api/purchase-orders/:id` to a state-safe transaction whose deletion matches the draft status, so an order marked ordered meanwhile can't be deleted.
+7. **Pre-C17 deletions.** Keep the settlement of obligations of suppliers deleted before C17: receive and pay don't filter those suppliers out.
+8. **Everything else planned.** Complete the other S0-5b routes, tests (R1–R5, G1, I1–I13 and X1, covering the C17 routes without weakening SG1–SG24) and rollout gates (§12.10, §12.12, §12.14), followed by S0-5b-frontend and S0-5c.
+
+### 14.9 H. Separate test-infrastructure change
+
+**The defect.** Mongoose 8.24.10 compares two clocks:
+- its `readyState` getter uses a native `Date` snapshot taken when the module loads (`lib/connection.js`, lines 31–33 and 117–132);
+- its driver adapter stamps each heartbeat with the global `Date` (`lib/drivers/node-mongodb-native/connection.js`, lines 500–507).
+
+The Stage 0 fixtures freeze the global `Date` at `FROZEN_NOW`, which is now in the past. About 10 seconds after connecting, a test process therefore sees its connection reported as disconnected, and every `startSession()`, and so every `runTransaction()`, waits 10 seconds and fails.
+
+**The workaround.** A separate working-tree change to `backend/tests/stage0/fixtures.js`, made on 27 November 2026 with the owner's approval:
+- `startSuite()` clears `mongoose.connection._lastHeartbeatAt` after every heartbeat;
+- it stops the suite if Mongoose no longer has that field;
+- it affects test processes only, and real topology-driven connection state is unaffected.
+
+**Status.** It isn't one of the six C17 paths (§14.1). After its own review, and with the owner's approval, it was committed locally on 29 November 2026, on its own and before any C17 commit:
+- commit `6e63e3337a1311b24b03c38d8684bee16d900675`, subject `test: stabilize Stage 0 Mongoose heartbeat under frozen clock`;
+- it changes only `backend/tests/stage0/fixtures.js`, with 20 additions and 0 deletions;
+- it hasn't been pushed or deployed.
+
+**Test evidence for the commit.** Backend `npm test` passed 231 of 231 just before the commit, with this change staged exactly as committed. The working tree then also held the uncommitted C17 changes, so that run isn't an isolated test of the fixture commit: no test has run on the committed tree without the C17 changes.
+
+**Limits:**
+- It depends on a private Mongoose field. Its guard checks that the field exists, not that the workaround works.
+- It doesn't cover connections made with `createConnection()` or `useDb()`. `transactions.test.js` T1 opens one such connection, briefly.
+- It must be re-checked on every Mongoose or MongoDB driver upgrade.
+
+**Dependency.** The C17 test results in §14.12 were obtained with this change present in the working tree. Without it, long-running test files such as `supplierGuard.test.js` fail after about 10 seconds with buffering timeouts.
+
+### 14.10 I. Not complete and known limitations
+
+| Item | Status |
+|---|---|
+| Request identity and duplicate protection for purchase-order creation; the duplicate-draft risk (§14.7) | S0-5b-backend, before production use |
+| Correction C for draft replays | S0-5b-backend |
+| Transactional `PURCHASE_ORDER_ORDERED` | S0-5b-backend |
+| Receive, pay and draft deletion outside `runTransaction()` | S0-5b-backend |
+| Count-based purchase-order numbers. Creations for different suppliers can collide, and after a draft is deleted a number can be issued again (found by inspection); either gives a 400 duplicate-key response | S0-6 |
+| Suppliers deleted before C17 that still have debt or open orders are hidden from the supplier list but counted in reports | Owner decision; no data change is authorized |
+| There is no cancelled status, so an ordered order that never arrives blocks its supplier's deletion indefinitely | Owner decision |
+| `Product.supplier` isn't guarded | Outside C17 |
+| Profile fields other than `name` have no length limit. Updating a very large `notes` value can exceed MongoDB's 16 MB limit for the audit entry, and the update then fails with the generic 500 and changes nothing | A later change |
+| Two definitions of a live supplier (F-2), both already in use before C17: `isDeleted: false` for the supplier list, read and update, and `isDeleted` not `true` for the claim (§14.4) and the deletion. A supplier document without an `isDeleted` field, or with `isDeleted: null`, is hidden from the list and gets 404 on read and update, yet purchase orders can still be created for it and it can still be deleted. The debt and open-order checks still apply. Neither case is tested | A later alignment |
+| Receiving sets each product's cost price to the line's unit cost (`product.costPrice = item.unitCost`), as it has since the receive route was first written. A line with unit cost 0 can therefore overwrite an existing non-zero cost with 0. A cost of 0 is never a known cost, so later sales of that product, until a known cost is recorded again, are recorded as uncosted: a report period that includes one reports its cost of goods sold and gross profit as unavailable. The product's whole stock, including units bought earlier at a known cost, also counts as 0 in inventory value at cost, and the product keeps no record of its earlier cost. Invoices already recorded keep their own cost snapshots. No test covers cost prices after receiving | Owner decision deferred to S0-4 (28 November 2026). No costing method has been chosen, and the receiving behaviour is unchanged |
+| Receive and pay don't validate the stored supplier debt balance as deletion does (§14.3, step 2), and none of these cases is tested. A receipt can replace a missing, `null` or `NaN` balance with the order's balance due, net a negative one (or fail validation when the result stays negative) and keep an infinite one. A payment is refused when the balance is missing, `NaN` or negative, but is recorded against an infinite one. Receive doesn't validate the order's stored balance due either: receiving an order whose stored `balanceDue` is infinite makes the supplier's debt infinite, which a JSON response shows as `null`, and deletion then stops with the generic 500 (§14.3, step 2). SG5c receives such an order but doesn't assert the supplier's debt | S0-5b-backend (§14.8) |
+| Paying a `paid` order, including one settled on receipt (§14.14), returns 409 "Supplier payments can only be recorded after goods are received.", the existing message for every paid order. The purchase-orders page offers no payment for such an order | A later wording change |
+| `PURCHASE_ORDER_RECEIVE` doesn't record that an order was settled on receipt (§14.14): only the order's `paid` status with no payment shows it | A later change. Adding the status to the entry's details needs approval |
+| The F-1 boundary (§14.14) is tested only on records seeded in the in-memory test database (SG5c, 14 cases). Consistent zero figures are settled. An overpaid order (25 paid on a total of 20, and 20.004 paid on 20), an infinite `amountPaid`, `grandTotal` or `balanceDue`, a `null` or missing `amountPaid` or `balanceDue`, and a `balanceDue` stored as the string `"0"` are received but not settled. A `balanceDue` of -0.004 and a `NaN` `amountPaid` or `balanceDue` are refused with 400 by the existing validation, and nothing changes. SG5d–SG5f, approved on 28 November 2026, add three records the existing validation accepts, each received but not settled: a total of 20 with nothing paid and a stored balance due of 0 (SG5d), a total of 20 fully paid with a stored balance due of 20 (SG5e), and a `grandTotal` stored as the string `"0"` or as `false`, which Mongoose casts to 0 when it loads the order but never rewrites (SG5f). These test the settlement rule, not Mongoose validation. Whether production holds such records is unknown | Covered by SG5c and SG5d–SG5f (28 November 2026). Checking existing records needs separate owner approval (§14.11) |
+| An order whose stored record has no `balanceDue` is loaded with the schema default 0. Receiving it adds that 0 to the supplier's debt instead of the order's outstanding amount, and the receipt's save then stores `balanceDue: 0`, so for an order with a positive total the liability is missing from both the order's balance due and the supplier's debt. F-1 keeps such an order `received` (§14.14) but doesn't correct the debt. An earlier save of the order, such as marking it ordered, loads and saves it the same way, so it may already have stored the default `balanceDue: 0` before the receipt; F-1 then sees a stored 0, and the order still stays `received` when its total less payments is above 0. This existed before F-1. SG5c's missing-`balanceDue` case uses a zero-value order: it shows that such an order isn't settled, not that missing-balance accounting is safe | S0-5b-backend (§14.8) |
+| An unknown commit result (§14.6) on supplier deletion or mark-ordered can leave the committed change without its post-commit `log()` entry. A resend then gets 404 or 409, so the entry stays missing | Mark-ordered: S0-5b-backend (§14.8, item 4). Supplier deletion: accepted under D5 |
+
+### 14.11 Risks
+
+| Risk | Protection |
+|---|---|
+| 503 under contention on the five C17 transactional routes | Accepted under D1. Exhausted attempts write nothing. An unknown commit result needs a check before any resend (§14.6). |
+| A duplicate draft after an unknown or lost response and a resend (§14.7) | Temporary exception; S0-5b-backend before production use |
+| The page offers Delete for a supplier whose stored balance is invalid, and the user gets the generic 500 | The safe log line names `InvalidDebtBalanceError`; repairing the data needs separate approval |
+| The separate test-harness workaround depends on a private Mongoose field | Re-check on every Mongoose or driver upgrade (§14.9) |
+| Results from the local harness (in-memory MongoDB 8.0.38) can differ from production | Never treated as production verification (§10) |
+| Before C17, the supplier update applied the whole request body, so an admin or manager could set `debtBalance` or `isDeleted` directly, or apply update operators such as `$unset`. Existing supplier records may therefore hold values that C17 refuses or handles inconsistently: a missing or invalid debt balance, or a missing `isDeleted` field (§14.10) | Deletion stops safely on an invalid balance (§14.3, step 2). Checking existing records, even read-only, needs separate owner approval, and so does repairing any |
+
+### 14.12 Tests and verification
+
+**Results of 27 November 2026, before F-1, local only,** recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- `backend/tests/stage0/supplierGuard.test.js`: 30 of 30, covering SG1–SG24 with SG6b, SG16a–SG16c, SG17a–SG17c and SG18a–SG18b. They cover:
+  - the profile update;
+  - the deletion rules, including the 0.004 and 0.005 boundary and missing, `NaN`, infinite and negative stored balances;
+  - suppliers deleted before C17;
+  - the guard's privacy and its transaction-only use;
+  - audit rollback;
+  - both orders of each race, using hold points;
+  - 25 unsynchronized rounds of each race.
+- C17 in `backend/tests/stage0/records.characterization.test.js` records the refusal of `debtBalance` and `isDeleted` updates.
+- Backend `npm test`: 222 of 222. Run one file at a time: 222 of 222, across 23 files.
+- Deliberate-break checks M1–M14, which undo each protection in turn, were all caught. Every file was restored and its hash verified.
+  - **Correction of 28 November 2026:** the definitions of M1–M14 aren't in the repository, so this result can't be verified or repeated. M1–M14 are recorded as UNAVAILABLE: not passed and not rerun. They are replaced by the documented C17-M01–C17-M14 checks (§14.15).
+- `git diff --check` was clean.
+
+**Results of 28 November 2026, after F-1, local only** (Node 20.19.5, npm 10.9.3), recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- `backend/tests/stage0/supplierGuard.test.js`, run on its own: 31 of 31, the tests above plus SG5b (§14.14).
+- Backend `npm test`: 223 of 223, across 23 test files. It wasn't repeated one file at a time.
+- Frontend suite, `node --test src/pages/*.test.mjs src/store/*.test.js` in `frontend`: 101 of 101.
+- Production build, `npm run build` (Vite 6.4.6), with its output written outside the repository: succeeded, with two warnings. The output folder, being outside the project root, wasn't emptied, and one chunk is larger than 500 kB after minification.
+- The four dependency audits, `npm audit --audit-level=moderate` and `npm audit --omit=dev --audit-level=moderate` in `backend` and in `frontend`: 0 vulnerabilities each.
+- Deliberate-break checks M1–M14 weren't re-run after F-1.
+
+**Results of 28 November 2026, after the F-1 boundary change (§14.14), local only** (Node 20.19.5, npm 10.9.3), recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- `backend/tests/stage0/supplierGuard.test.js`, run on its own: 32 of 32, the tests above plus SG5c. Its first run failed SG5c, 31 of 32: the test expected a field missing from a seeded record to stay missing, but saving the received order writes the field's schema default. With the owner's approval of 28 November 2026 (Option 1, §14.13), SG5c now expects that default, and checks separately that the field was missing before the receipt.
+- Backend `npm test`: 224 of 224, across 23 test files.
+- The frontend suite, the production build and the four dependency audits weren't re-run: the change touched no frontend file and no dependency.
+- Deliberate-break checks M1–M14 weren't re-run.
+
+**Results of 28 November 2026, after the supplemental tests SG5d–SG5f (§14.14), local only** (Node 20.19.5, npm 10.9.3), recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- `backend/tests/stage0/supplierGuard.test.js`, run on its own: 35 of 35, the tests above plus SG5d, SG5e and SG5f, both before the deliberate-break checks and after them.
+- Deliberate-break checks C17-M01–C17-M14 (§14.15): all 14 detected, each by its named test at its named assertion. After each check, its file was restored byte for byte and its SHA-256 matched the baseline.
+- Backend `npm test`, after the checks: 227 of 227, across 23 test files.
+- The frontend suite, the production build and the four dependency audits weren't re-run: the change touched no frontend file and no dependency.
+- The original M1–M14 remain UNAVAILABLE: not passed and not rerun (§14.15).
+
+**Results of 28 November 2026, after SG2b–SG2e (C17 final review), local only** (Node 20.19.5, npm 10.9.3), recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- SG2b–SG2e, run on their own on the unchanged source: 4 of 4.
+- C17-M02, run again against SG2b–SG2e (§14.15): SG2b, SG2c and SG2d detected each of their 34 cases. SG2e failed only through Mongoose's own validation response, as a validation test should. The file was restored byte for byte, and its SHA-256 matched the baseline.
+- `backend/tests/stage0/supplierGuard.test.js`, run on its own: 39 of 39.
+- Backend `npm test`: 231 of 231, across 23 test files.
+- The frontend suite, the production build and the four dependency audits weren't re-run: no frontend file and no dependency changed.
+- The original M1–M14 remain UNAVAILABLE: not passed and not rerun (§14.15).
+
+**Results of the final pre-commit verification, 28 November 2026, local only** (Node 20.19.5, npm 10.9.3), recorded on the uncommitted working tree, with the separate test-harness change (§14.9) present:
+
+- Backend, the results recorded above, not re-run in this verification: `backend/tests/stage0/supplierGuard.test.js`, run on its own, 39 of 39; backend `npm test`, 231 of 231, across 23 test files. Both are local results on the test harness's isolated in-memory MongoDB replica set. They ran on the working tree that held the fixture change, then uncommitted, together with the uncommitted C17 changes. Backend `npm test` passed 231 of 231 again on 29 November 2026, just before the fixture commit `6e63e33`, with the fixture change staged exactly as committed and the C17 changes still uncommitted (§14.9). None of these runs tested the fixture commit in isolation.
+- Frontend suite: 101 of 101, with none failed, skipped or cancelled. It was run from `frontend` with the CI command `node --test src/pages/*.test.mjs src/store/*.test.js`, which matched 16 test files.
+- Production build, `npm run build` (Vite 6.4.6), with `--outDir` set to a new folder outside the repository: succeeded, writing 85 files there. It gave two warnings: the output folder, being outside the project root, wasn't emptied, and one minified chunk is larger than 500 kB (512.59 kB). The existing `frontend/dist` was preserved unchanged, and nothing was deployed or uploaded.
+- The four dependency audits, against the public npm registry and without fixes: 0 vulnerabilities each.
+  - `backend`, production dependencies: `npm audit --omit=dev --audit-level=moderate`.
+  - `backend`, the complete dependency tree: `npm audit --audit-level=moderate`.
+  - `frontend`, production dependencies: `npm audit --omit=dev --audit-level=moderate`.
+  - `frontend`, the complete dependency tree: `npm audit --audit-level=moderate`.
+- `git diff --check` on the tracked changes passed, and the two new C17 files had no whitespace errors. The SHA-256 of every project file, the package manifests and lockfiles, and `git status` were the same before and after the verification. That isn't the C17 commit's final whitespace check: `git diff --cached --check` must still run once the exact C17 files are staged (below).
+- The original M1–M14 remain UNAVAILABLE: not passed and not rerun. The C17-M01–C17-M14 results, including C17-M02's second run, are recorded separately in §14.15.
+
+**Still required before the C17 commit** (§12.14):
+
+1. a final review of the exact C17 file set;
+2. once exactly those files are staged, a review of the staged diff and `git diff --cached --check`;
+3. the owner's approval of that exact staged diff.
+
+The frontend suite, the production build and the four dependency audits aren't outstanding: they passed in the final pre-commit verification of 28 November 2026 (above).
+
+None of this is a production verification (§10).
+
+### 14.13 Approval record
+
+- Requirements: the owner's C17 rules Q1–Q8 of 26–27 November 2026, the debt-balance validation requested on 27 November 2026, and the owner's F-1 decisions of 28 November 2026 (below).
+- Implementation: uncommitted changes in the working tree (§14.1). Nothing has been staged, committed, pushed or deployed.
+- Test-harness change: separate (§14.9). Its review and commit decision are distinct from C17's.
+- This amendment: proposed on 27 November 2026, and accepted by the owner on 27 November 2026. The acceptance covers:
+  - the supplier protection and deletion rules (§14.2, §14.3);
+  - the concurrency guard (§14.4);
+  - transactional purchase-order creation, draft editing and reassignment, and mark-ordered (§14.5);
+  - the temporary exception to D2 and its duplicate-draft risk (§14.7);
+  - the transactional audit guarantees and the temporary post-commit audit exceptions (§14.5);
+  - the required S0-5b work (§14.8).
+
+  Acceptance doesn't authorize commits, pushes, merges, deployment, migrations or production data changes.
+- F-1 decisions of 28 November 2026 (§14.14):
+  - **Decision 1, approved: the F-1 rule and its balance cross-check.** Option A: an order with nothing left to pay becomes `paid` when its goods are received, with no payment record, no increase of `amountPaid`, no cashbook movement and no `SUPPLIER_PAYMENT` entry, and it keeps its one `PURCHASE_ORDER_RECEIVE` entry. Any positive balance, 0.01 included, stays `received`. The cross-check is approved as a safeguard: automatic settlement is permitted only when both `grandTotal - amountPaid` and the stored `balanceDue` are 0 after rounding to cents.
+    - **Its boundary, approved later on 28 November 2026 (Option A of the F-1 boundary review).** Automatic settlement also requires the stored `grandTotal`, `amountPaid` and `balanceDue` to be finite numbers, not below 0, and the total less payments to be not below 0 before rounding. An overpaid order, even one overpaid by less than half a cent, is never settled, and a missing, null, non-numeric or non-finite stored figure never counts as 0. This replaces the payment route's clamp (`Math.max(0, …)`), which the first F-1 implementation used and which let an overpaid order count as settled.
+    - **Missing figures, approved on 28 November 2026 (Option 1).** When a stored record lacks `amountPaid` or `balanceDue`, the receipt still goes ahead under the existing workflow and the order stays `received`, never `paid`. Mongoose may write the field's schema default, 0, when the receipt saves the order; that doesn't change the settlement decision. The accounting risk of a missing `balanceDue` stays recorded for S0-5b (§14.10).
+  - **Decision 2, deferred to S0-4: the product cost policy.** Receiving keeps setting `product.costPrice = item.unitCost`, so a zero-unit-cost line can still overwrite a known cost (§14.10). No costing method has been chosen.
+- F-1 implementation: the receive route in `backend/routes/purchaseOrders.js`, with SG5b–SG5f, uncommitted like the rest of C17, and verified locally on 28 November 2026, before and after the boundary change and after the supplemental tests (§14.12, §14.15).
+- Supplemental verification, approved by the owner on 28 November 2026: three further F-1 regression tests (SG5d–SG5f, §14.14); a new, documented C17 deliberate-break plan, C17-M01–C17-M14, run one check at a time with byte-for-byte restoration (§14.15); and recording that the definitions of the original M1–M14 are unavailable, so those checks weren't passed. The F-1 rule and its accounting behaviour are unchanged. This approval doesn't authorize staging, commits, pushes, merges or deployment.
+- C17 final review corrections, approved by the owner on 28 November 2026: the corrected wording on the purchase-order number count (§14.5), and four tests for non-string primitive values in the supplier profile update, three guard regressions (SG2b–SG2d) and one validation test (SG2e), with C17-M02 run again against them (§14.15). No backend source changed. This approval doesn't authorize staging, commits, pushes, merges or deployment.
+- Corrections of 28 November 2026: these record the decisions above, the F-1 rule (§14.14) and the verification results (§14.12). They don't authorize commits, pushes, merges, deployment, migrations or production data changes.
+
+This amendment records accepted rules, a temporary exception and required follow-up work for uncommitted changes. It doesn't replace the approval of any commit, push, merge, deployment or later diff.
+
+### 14.14 J. F-1: settling an order with nothing left to pay (28 November 2026)
+
+**The problem.** Before F-1, receiving always set an order to `received`. An order with nothing to pay, because all its unit costs are 0 or its discount equals its subtotal, could then never become `paid`: a supplier payment needs an amount above 0 and an outstanding balance. A `received` order is open, so on its own it blocked its supplier's deletion indefinitely (§14.3, step 4).
+
+**The rule.** When `PATCH /api/purchase-orders/:id/receive` receives an order's goods, it decides on the order's figures as stored: it reads them again in the same transaction, without Mongoose's casting and schema defaults. The order becomes `paid` instead of `received` only when all three of these hold:
+
+1. the stored `grandTotal`, `amountPaid` and `balanceDue` are each a finite number, not below 0;
+2. the total less payments, `grandTotal - amountPaid`, is not below 0 before rounding;
+3. the total less payments and the stored `balanceDue` both round to 0 with `roundMoney()`.
+
+Otherwise the order becomes `received`, as before. Any positive balance, 0.01 included, stays `received` until a payment settles it. Settlement follows from these figures only, never from zero unit costs or a zero subtotal.
+
+**What never qualifies:**
+
+- **An overpaid order**, whose payments exceed its total. Condition 2 is checked before rounding, so this includes an order overpaid by less than half a cent, whose total less payments `roundMoney()` would turn into `-0`, a value equal to 0. The payment route's clamp (`Math.max(0, …)`) isn't used: a negative remaining balance never counts as 0.
+- **A missing, null, non-numeric or non-finite stored figure.** Such a figure never counts as 0, whatever Mongoose's casting or schema default would make of it. A missing `amountPaid` isn't defaulted to 0 either: every way the application creates an order stores it, so a missing one comes from a manual change.
+- **An inconsistent record.** The balance cross-check, on the stored `balanceDue` in condition 3, is an approved safeguard (§14.13). For orders created through the API the two figures always agree. A manually altered or legacy record whose figures disagree is not settled merely because one of them is 0: it stays `received`, as before F-1.
+
+**Saving the received order.** The receipt then saves the order as before. When a figure was missing from the stored record, Mongoose writes that field's schema default (`amountPaid: 0` or `balanceDue: 0`) on this save, as it does whenever it saves a document it had to complete with a default. That doesn't change the settlement decision, which was taken earlier, on the raw record: the order stays `received`. The owner accepted this on 28 November 2026 (Option 1, §14.13).
+
+**Records the existing validation refuses.** A stored figure that is `NaN` or below 0 fails Mongoose's validation during the receipt, so the receipt is refused with 400 and nothing changes: no stock, debt, status or audit change. Condition 1 refuses such figures too.
+
+**Settling records no payment:**
+
+- no payment entry: `payments` stays empty and `amountPaid` isn't increased;
+- no cashbook movement: the day's cash supplier payments and every cash record stay unchanged;
+- no `SUPPLIER_PAYMENT` entry. The receipt still writes its one `PURCHASE_ORDER_RECEIVE` entry, through the existing post-commit `log()`.
+
+**Unchanged by F-1:** stock, stock movements, the product cost update (§14.10), the supplier-debt update (the balance due, as loaded, is added: nothing for a settled order whose stored balance due is exactly 0, but a stored balance due above 0 and below half a cent, which rounds to 0, settles the order and adds that residue to the supplier's debt; found by code review, not tested), the receive route's `session.withTransaction()` and response message, and the payment route. F-1 adds one read of the order's stored figures, in the same transaction. The rule also applies to orders of suppliers deleted before C17, because receiving doesn't filter those suppliers out (§14.3).
+
+**Effect on deletion.** A `paid` order doesn't block deletion (§14.3, step 4), so an order settled on receipt no longer blocks it on its own. A receipt with nothing left to pay changes no supplier field when the supplier's stored debt is a valid number and the order's stored balance due is exactly 0 (§14.4), so it doesn't conflict with a concurrent deletion. Otherwise the receipt can write the supplier document: it can replace a missing, `null` or `NaN` debt (§14.10), or add a sub-cent residue (above). A concurrent deletion's claim then writes the same document, so one of the two transactions gets a write conflict and is retried, or fails, as in §14.4. A deletion can succeed only after reading the order as `paid`, that is, after the receipt has committed. This is a code-review conclusion; no race test covers it.
+
+**A missing `balanceDue`: accounting risk for S0-5b.** Before the settlement decision, the receipt adds the order's balance due, as Mongoose loads it, to the supplier's debt. A stored record without `balanceDue` is loaded with the schema default 0, so for an order with a positive total the receipt adds nothing to the supplier's debt, and its save then stores `balanceDue: 0`: the outstanding liability is missing from both. An earlier save of the order, such as marking it ordered, may already have stored that default before the receipt (§14.10). F-1 keeps such an order `received`, open for a person to reconcile, but doesn't correct the debt. This existed before F-1 and isn't fixed here; it's recorded for S0-5b (§14.10, §14.8). SG5c's missing-`balanceDue` case uses a zero-value order: it shows that such an order isn't settled, not that the accounting is safe.
+
+**Implementation and tests.** The rule is in the receive route of `backend/routes/purchaseOrders.js`. SG5b in `backend/tests/stage0/supplierGuard.test.js` covers both ways to order with nothing to pay, and an order with 0.01 due that stays `received` until a payment settles it. It checks that no payment record, cashbook movement or `SUPPLIER_PAYMENT` entry is created, that exactly one `PURCHASE_ORDER_RECEIVE` entry is written, that stock and stock movements are exact, and that the settled order alone no longer blocks its supplier's deletion. SG5c covers the boundary on 14 records seeded in the in-memory test database: consistent zero figures (settled); overpaid orders and non-finite, null, missing or non-numeric figures (received, not settled); and figures the existing validation refuses (400, nothing changes). In every case it checks that nothing is paid; for the received ones, that the stock, its movement and the one `PURCHASE_ORDER_RECEIVE` entry are as usual. For a missing field it checks separately that the field was absent before the receipt and holds the schema default afterwards (§14.10). SG5d–SG5f, approved on 28 November 2026, each make one part of the rule decisive: in each record, only that part stops the order from being settled. SG5d (a total of 20, nothing paid, a stored balance due of 0) needs the total less payments to round to 0. SG5e (a total of 20, 20 paid, a stored balance due of 20) needs the stored balance due to round to 0. SG5f (a `grandTotal` stored as the string `"0"`, then as `false`) needs the raw stored `grandTotal`, which Mongoose would cast to 0. Each record passes the existing validation, so these test the settlement rule, not Mongoose validation. Each is received but not settled, with the same checks as SG5c's received cases. SG5f also checks that the raw `grandTotal` is unchanged after the receipt. Results are in §14.12; the deliberate-break checks that confirm each of these tests catches its target are in §14.15.
+
+**Product cost policy.** F-1 doesn't change how receiving sets product cost prices. That policy is deferred to S0-4, and no costing method has been chosen (§14.10, §14.13).
+
+**Approval.** On 28 November 2026 the owner approved this rule (Option A) and its balance cross-check, then, later the same day, its boundary for overpaid and malformed figures, and the handling of missing figures (Option 1) (§14.13). The approvals don't authorize staging, commits, pushes, merges or deployment.
+
+### 14.15 K. Deliberate-break (mutation) checks (28 November 2026)
+
+**The original M1–M14: unavailable.** §14.12 records that "deliberate-break checks M1–M14" were run on 27 November 2026. Their definitions (what each one disabled, where, and which test caught it) aren't in the repository, so they can't be verified or repeated. Status: **UNAVAILABLE — definitions not present in repository; not passed and not rerun.** The C17-Mxx checks below are a new plan, approved by the owner on 28 November 2026. They don't reproduce M1–M14, and their identifiers are deliberately different.
+
+**The C17-Mxx plan.** Each check makes one minimal, temporary change to one protection in one source file, runs only its detecting test, and restores the file byte for byte, confirmed by its SHA-256, before the next check begins. A check counts as detected only when the named test fails with an assertion error at the named assertion; a setup failure or an unrelated exception is an invalid run, and a test that still passes means the mutation survived. Each check runs from `backend` with `node --test --test-name-pattern=<pattern> tests/stage0/supplierGuard.test.js`, using the pattern in the table.
+
+| ID | Protection disabled | File and line | Temporary change | Detecting test (pattern) | Expected failure | Result |
+|---|---|---|---|---|---|---|
+| C17-M01 | Six-field allowlist for supplier updates | `backend/routes/suppliers.js:131` | Drop `SUPPLIER_PROFILE_FIELDS.includes(field) && `, so any string-valued field is accepted | SG2 (`^SG2\b`) | `admin: addedBy`: 400 `SUPPLIER_PROTECTED_FIELDS` expected | **Detected.** SG2 failed at line 279 on `admin: addedBy`: 200 with `success: true` instead of the 400 refusal. Restored |
+| C17-M02 | String-only values (no operators or objects in values) | `backend/routes/suppliers.js:131` | Drop ` && typeof body[field] === 'string'` | SG2 (`^SG2\b`) | `admin: operator in a value`: 400 `SUPPLIER_PROTECTED_FIELDS` expected | **Detected.** SG2 failed at line 279 on `admin: operator in a value`: 400 "Invalid ID format: [object Object]", without the `SUPPLIER_PROTECTED_FIELDS` code, instead of the guard's refusal (see below). Restored |
+| C17-M03 | Debt above 0 blocks deletion | `backend/routes/suppliers.js:210` | `if (roundMoney(…) > 0)` becomes `if (false && roundMoney(…) > 0)` | SG6 (`^SG6\b`) | Debt 0.005: 409 debt refusal expected | **Detected.** SG6 failed at line 698 on 0.005: 200 "Supplier deleted." instead of the debt 409. Restored |
+| C17-M04 | An invalid stored debt stops deletion | `backend/routes/suppliers.js:209` | `if (!isValidDebtBalance(…))` becomes `if (false && !isValidDebtBalance(…))` | SG6b (`^SG6b\b`) | `missing`: generic 500 expected | **Detected.** SG6b failed at line 730 on `missing`: 200 "Supplier deleted." instead of the generic 500. Restored |
+| C17-M05 | Open orders block deletion | `backend/routes/suppliers.js:215` | `if (openOrder)` becomes `if (false && openOrder)` | SG5 (`^SG5\b`) | Status `draft`: 409 open-orders refusal expected | **Detected.** SG5 failed at line 342 on `draft`: 200 "Supplier deleted." instead of the open-orders 409. Restored |
+| C17-M06 | A paid order doesn't block deletion | `backend/utils/supplierGuard.js:34` | Add `'paid'` to `OPEN_PURCHASE_ORDER_STATUSES` | SG5 (`^SG5\b`) | The supplier with only a paid order: 200 "Supplier deleted." expected | **Detected.** SG5 failed at line 351: the open-orders 409 instead of 200 "Supplier deleted.". Restored |
+| C17-M07 | The claim writes the supplier on every call | `backend/utils/supplierGuard.js:47` | `$inc: { relationRevision: 1 }` becomes `$set: { relationRevision: 1 }` | SG11 (`^SG11\b`) | `relationRevision` 3 expected after three claims | **Detected.** SG11 failed at line 868: `relationRevision` 1 instead of 3. Restored |
+| C17-M08 | The claim runs only inside a transaction | `backend/utils/supplierGuard.js:42` | `if (!hasActiveTransaction(session))` becomes `if (false && !hasActiveTransaction(session))` | SG12 (`^SG12\b`) | A claim without a session: rejection expected | **Detected.** SG12 failed at line 891: "Missing expected rejection.". Restored |
+| C17-M09 | Purchase-order creation claims a live supplier | `backend/routes/purchaseOrders.js:138` | `claimLiveSupplier(supplierId, session)` becomes `Supplier.findById(supplierId).session(session).lean()` | SG15 (`^SG15\b`) | `deleted supplier before invalid items`: 404 "Supplier not found." expected | **Detected.** SG15 failed at line 990 on `deleted supplier before invalid items`: 400 "A purchase order must contain between 1 and 100 items." instead of 404 "Supplier not found.". Restored |
+| C17-M10 | Draft editing and moving claim a live supplier | `backend/routes/purchaseOrders.js:202` | The same replacement as C17-M09 | SG10 (`^SG10\b`) | Editing a draft of a deleted supplier in place: 404 expected | **Detected.** SG10 failed at line 834: 200 "Draft purchase order updated." instead of 404. Restored |
+| C17-M11 | Mark-ordered claims a live supplier | `backend/routes/purchaseOrders.js:291` | `claimLiveSupplier(order.supplier, session)` becomes `Supplier.findById(order.supplier).session(session).lean()` | SG10 (`^SG10\b`) | Marking a draft of a deleted supplier ordered: 404 expected | **Detected.** SG10 failed at line 829: 200 "Purchase order marked as ordered." instead of 404. Restored |
+| C17-M12 | F-1: the total less payments rounds to 0 | `backend/routes/purchaseOrders.js:379` | Drop `roundMoney(outstanding) === 0 && ` | SG5d (`^SG5d\b`) | `received` expected | **Detected.** SG5d failed at line 642, called from line 663: `paid` instead of `received`. Restored |
+| C17-M13 | F-1: the stored balance due rounds to 0 | `backend/routes/purchaseOrders.js:380` | Drop ` && roundMoney(stored.balanceDue) === 0` | SG5e (`^SG5e\b`) | `received` expected | **Detected.** SG5e failed at line 642, called from line 673: `paid` instead of `received`. Restored |
+| C17-M14 | F-1: the raw stored `grandTotal` | `backend/routes/purchaseOrders.js:375–376` | Read the loaded, cast `po.grandTotal` instead of the raw `stored.grandTotal` (both uses) | SG5f (`^SG5f\b`) | `grandTotal "0"`: `received` expected | **Detected.** SG5f failed at line 642, called from line 686, on `grandTotal "0"`: `paid` instead of `received`. Its `false` case wasn't reached. Restored |
+
+**The run: 28 November 2026, 17:27:06 to 17:28:01, local only.** A script outside the repository ran the checks one at a time, in table order, on the uncommitted working tree, with the separate test-harness change (§14.9) present. Before the first check, the focused suite passed 35 of 35, and every text the checks replace was found exactly once. Each check then:
+
+1. confirmed that the four eligible files matched their baseline SHA-256;
+2. copied its target file byte for byte outside the repository, and confirmed the copy's SHA-256;
+3. applied the documented replacement and confirmed that the changed file passed `node --check`;
+4. ran only its named test: 35 tests counted, 1 failed and 34 skipped, with an `ERR_ASSERTION` at the named assertion;
+5. restored the file from the copy and confirmed that its SHA-256 matched the baseline;
+6. confirmed that the SHA-256 of every tracked and untracked project file (225 files) matched a snapshot taken before the first check, and that `git status` was unchanged. Files named like `.env`, keys or credentials are left out of the snapshot and weren't read.
+
+**Outcome.** 14 of 14 detected. None survived, none was blocked or invalid, and no file was left changed. After the last check, all four eligible files matched their baseline SHA-256, and the focused suite (35 of 35) and backend `npm test` (227 of 227) passed again (§14.12).
+
+- A test stops at its first failed assertion, so its later cases didn't run under the change.
+- C17-M02 was caught by SG2, but not through the guard's refusal. With the string check removed, an object value reached Mongoose's casting, and the error handler answered with its cast-error message. That message, "Invalid ID format", is misleading for a field value. Whether the stored supplier changed wasn't checked, because the test stopped first. The second run below adds tests for values that only the string-only check refuses.
+- A detected check shows only that its named test catches that one change. It doesn't prove that the tests catch every defect.
+- The optional checks below weren't executed.
+
+**C17-M02, second run: SG2b–SG2e (28 November 2026, 21:55, local only).** These four tests were added in the C17 final review of 28 November 2026, after the first run showed the limitation above. Mongoose casts a number or a boolean sent for a String field to text, and stores `null` in a field that isn't required. Only `name` is required, and the update is a `$set` with `runValidators` (`backend/models/Supplier.js`, `backend/routes/suppliers.js`). For those values the string-only check is the only protection. Each test sends one value at a time, each to its own supplier, as an admin and as a manager. It then compares every case's response, stored supplier and `SUPPLIER_UPDATE` count at once, so a failure names every case.
+
+The C17-M02 change (drop ` && typeof body[field] === 'string'` at `backend/routes/suppliers.js:131`) was applied once. The four tests then ran with `--test-name-pattern=^SG2[b-e]\b`: 39 tests counted, 4 failed and 35 skipped, each failure an `ERR_ASSERTION`. The file was then restored from its byte-for-byte copy, and its SHA-256 matched the baseline. Every project file (225) matched the snapshot taken just before the change, and `git status` was unchanged.
+
+| Test | Kind | Cases (admin and manager) | Result with the string-only check removed |
+|---|---|---|---|
+| SG2b | Guard regression | A number in each of the six profile fields (12345, 911000041, 0, -7, 1.5, 100): 12 | **Detected, every case.** Each got 200, changed the stored supplier and wrote one `SUPPLIER_UPDATE` |
+| SG2c | Guard regression | `true` or `false` in each of the six profile fields: 12 | **Detected, every case.** Each got 200, changed the stored supplier and wrote one `SUPPLIER_UPDATE` |
+| SG2d | Guard regression | `null` in each of the five optional fields: 10 | **Detected, every case.** Each got 200, changed the stored supplier and wrote one `SUPPLIER_UPDATE` |
+| SG2e | Validation test, not a guard regression | `null` for the required `name`: 2 | Failed, but not as guard evidence. Each got Mongoose's own 400 "Path `name` is required.", and the stored supplier was unchanged: Mongoose refuses this value without the guard |
+
+The values visible in the failure output were stored as text (`name: '12345'`, `name: 'true'`) or as `null` (`phone: null`); the output is truncated, so not every stored value is shown. With the guard in place, all four tests pass (§14.12). The first run's result for C17-M02 (SG2, above) is unchanged.
+
+**Optional checks, not part of this plan.** These are listed for the owner and weren't executed: removing `outstanding >= 0` (expected detector: SG5c, the 20.004 case); reading all three F-1 figures from the loaded document instead of the raw read (SG5c, the missing-field cases); removing `select: false` from `relationRevision` in `backend/models/Supplier.js` (SG11, SG12); dropping `isDeleted: { $ne: true }` from the claim (SG4, SG9, SG10); and removing `timestamps: false` from the claim (SG11). `backend/models/Supplier.js` has no check in this plan.

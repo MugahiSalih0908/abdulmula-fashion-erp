@@ -771,26 +771,38 @@ test('C12g repayment arithmetic is exact to the cent: no floating-point residue 
   assert.equal((await m.Customer.findById(residue._id).lean()).creditBalance, 0);
 });
 
-test('C17 a manager can PUT supplier debtBalance and isDeleted directly (changes at S0-2, T-2)', async () => {
+// The refusal every role receives since C17 for a supplier update outside the six profile fields.
+const SUPPLIER_PROTECTED_FIELDS = {
+  success: false,
+  message: "Only a supplier's name, phone, email, address, company and notes can be updated here.",
+  code: 'SUPPLIER_PROTECTED_FIELDS'
+};
+
+test('C17 a manager cannot PUT supplier debtBalance or isDeleted: 400 SUPPLIER_PROTECTED_FIELDS, nothing changes and nothing is audited (changed at C17, T-2)', async () => {
   const supplier = await fx.seedSupplier({ debtBalance: 500 });
   const path = `/api/suppliers/${supplier._id}`;
+  const stored = async () => m.Supplier.findById(supplier._id).select('+relationRevision').lean();
+  const before = await stored();
 
   const res = await fx.api(users.manager).put(path, { debtBalance: 0 });
-  // CHANGES at S0-2 (T-2): refused with 400; supplier balances change only through purchase
-  // receiving and supplier payments.
-  assert.equal(res.status, 200);
-  assert.equal(res.body.data.debtBalance, 0);
-  assert.equal((await m.Supplier.findById(supplier._id)).debtBalance, 0);
+  // Changed at C17 (T-2; before: 200 and the balance set to 0). Refused with 400; supplier balances
+  // change only through purchase receiving and supplier payments.
+  assert.deepEqual([res.status, res.body], [400, SUPPLIER_PROTECTED_FIELDS]);
+  assert.deepEqual(await stored(), before);
 
   const hidden = await fx.api(users.manager).put(path, { isDeleted: true });
-  // CHANGES at S0-2 (T-2): refused; removing a supplier stays an admin DELETE.
-  assert.equal(hidden.status, 200);
-  assert.equal((await fx.api(users.manager).get(path)).status, 404);
-  const audit = await m.AuditLog.find({ action: 'SUPPLIER_UPDATE', entityId: String(supplier._id) }).lean();
-  assert.deepEqual(audit.map(a => a.details), [undefined, undefined]);
+  // Changed at C17 (T-2; before: 200 and the supplier hidden). Refused; removing a supplier stays an
+  // admin DELETE.
+  assert.deepEqual([hidden.status, hidden.body], [400, SUPPLIER_PROTECTED_FIELDS]);
+  assert.equal((await fx.api(users.manager).get(path)).status, 200);
+  assert.deepEqual(await stored(), before);
+  // Changed at C17 (before: two SUPPLIER_UPDATE entries without details). A refused update is not
+  // audited: no audit action exists for it.
+  assert.equal(await m.AuditLog.countDocuments({ action: 'SUPPLIER_UPDATE', entityId: String(supplier._id) }), 0);
 
   // Stays: DELETE /api/suppliers/:id is admin-only.
   assert.equal((await fx.api(users.manager).delete(path)).status, 403);
+  assert.deepEqual(await stored(), before);
 });
 
 test('C24 a manager can receive a purchase order and pay the supplier (payment changes at S0-4)', async () => {
