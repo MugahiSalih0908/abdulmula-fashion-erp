@@ -30,9 +30,29 @@ const state = { app: null, clientIp: null, models: null };
 let sequence = 0;
 const nextLabel = prefix => `${prefix}-${(sequence += 1)}`;
 
+// Mongoose's connection readyState (mongoose/lib/connection.js) compares the native Date, which it
+// keeps from when it loaded (before the clock is frozen), with the time of the driver's last
+// heartbeat, which it records with the global Date: the frozen clock. Once the real time is 20
+// seconds past the frozen time, it reports the connection as disconnected, and
+// mongoose.startSession(), so every runTransaction(), waits 10 seconds and fails. FROZEN_NOW is in
+// the past, so any test process still opening transactions about 10 seconds after connecting would
+// fail for that reason alone. The recorded heartbeat time is therefore cleared right after Mongoose
+// sets it, which turns off only that staleness check, in these test processes only. The field is
+// internal to Mongoose: if it is missing (after an upgrade), the suite stops here instead of
+// failing intermittently.
+const keepConnectionStateOffTheFrozenClock = () => {
+  const { connection } = require('mongoose');
+  if (!Object.hasOwn(connection, '_lastHeartbeatAt')) {
+    throw new Error('Mongoose no longer has connection._lastHeartbeatAt: re-check keepConnectionStateOffTheFrozenClock().');
+  }
+  connection._lastHeartbeatAt = null;
+  connection.getClient().on('serverHeartbeatSucceeded', () => { connection._lastHeartbeatAt = null; });
+};
+
 const startSuite = async () => {
   await harness.startTestDatabase();
   mock.timers.enable({ apis: ['Date'], now: Date.parse(FROZEN_NOW) });
+  keepConnectionStateOffTheFrozenClock();
   state.models = Object.fromEntries(MODEL_NAMES.map(name =>
     [name, require(path.join(harness.BACKEND_ROOT, 'models', name))]));
   await Promise.all(Object.values(state.models).map(model => model.init())); // collections + unique indexes
