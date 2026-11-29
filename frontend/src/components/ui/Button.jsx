@@ -1,5 +1,11 @@
 import React from 'react';
 
+export function isComponentType(value) {
+  if (!value || React.isValidElement(value)) return false;
+  return typeof value === 'function'
+    || (typeof value === 'object' && typeof value.$$typeof === 'symbol');
+}
+
 /**
  * Modern Button Component
  * Variant-based button with smooth animations and touch-friendly sizing
@@ -28,7 +34,10 @@ export default function Button({
     danger: 'btn btn-danger',
     success: 'btn btn-success',
   };
-  const Icon = typeof icon === 'function' ? icon : null;
+  // Icons may be passed as an element (<Search />) or as a component (Search).
+  // lucide-react exports forwardRef components, which are objects rather than
+  // functions, so both function and object component types must be accepted.
+  const Icon = isComponentType(icon) ? icon : null;
   const iconElement = React.isValidElement(icon)
     ? icon
     : Icon

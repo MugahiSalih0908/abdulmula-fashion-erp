@@ -55,6 +55,37 @@
   --transition-normal: 200ms cubic-bezier(0.2, 0, 0, 1);
   --transition-slow: 300ms cubic-bezier(0.2, 0, 0, 1);
   --focus-ring: 0 0 0 3px rgb(152 109 44 / 0.28);
+
+  /* Safe areas (iPhone notch / home indicator, Android gesture bar).
+     Use these variables instead of env() so tests can simulate a notch. */
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+
+  /* App shell sizes */
+  --app-bar-h: 56px;
+  --bottom-nav-h: 64px;
+
+  /* One layering order for the whole app (mirrors tailwind.config.js zIndex). */
+  --z-sticky: 20;
+  --z-appbar: 25;
+  --z-nav: 30;
+  --z-fab: 35;
+  --z-backdrop: 40;
+  --z-sheet: 50;
+  --z-popover: 55;
+  --z-toast: 60;
+  --z-skip: 100;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.3, 0, 0, 1);
+  --press-scale: 0.97;
+
+  /* Loading placeholders */
+  --skeleton-base: #efece6;
+  --skeleton-highlight: rgb(255 255 255 / 0.72);
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -108,15 +139,15 @@ h1, h2, h3, h4, h5, h6 {
 /* ─────────────────────────────────────────────────────────────
    SAFE AREA (iOS, mobile browsers)
    ───────────────────────────────────────────────────────────── */
-.pb-safe { padding-bottom: env(safe-area-inset-bottom, 16px); }
-.pt-safe { padding-top: env(safe-area-inset-top, 0); }
-.pl-safe { padding-left: env(safe-area-inset-left, 0); }
-.pr-safe { padding-right: env(safe-area-inset-right, 0); }
+.pb-safe { padding-bottom: var(--sab); }
+.pt-safe { padding-top: var(--sat); }
+.pl-safe { padding-left: var(--sal); }
+.pr-safe { padding-right: var(--sar); }
 
 .min-h-screen-safe {
   min-height: 100vh;
   min-height: -webkit-fill-available;
-  min-height: dvh;
+  min-height: 100dvh;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -247,20 +278,10 @@ h1, h2, h3, h4, h5, h6 {
   box-shadow: var(--shadow-sm);
 }
 
-.btn-primary:hover:not(:disabled) {
-  background: var(--color-primary-light);
-  box-shadow: var(--shadow-md);
-}
-
 .btn-secondary {
   background: var(--color-card);
   color: var(--color-text);
   border: 1.5px solid var(--color-border);
-}
-
-.btn-secondary:hover:not(:disabled) {
-  background: var(--color-bg-secondary);
-  border-color: var(--color-gold);
 }
 
 .btn-ghost {
@@ -269,21 +290,10 @@ h1, h2, h3, h4, h5, h6 {
   border: 1px solid var(--color-border);
 }
 
-.btn-ghost:hover:not(:disabled) {
-  background: var(--color-primary-lighter);
-  border-color: var(--color-gold);
-}
-
 .btn-danger {
   background: var(--color-danger);
   color: white;
   box-shadow: var(--shadow-sm);
-}
-
-.btn-danger:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
-  background: #dc2626;
 }
 
 .btn-success {
@@ -292,10 +302,45 @@ h1, h2, h3, h4, h5, h6 {
   box-shadow: var(--shadow-sm);
 }
 
-.btn-success:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
-  background: #059669;
+/* Hover effects only for devices that really hover (mouse / trackpad).
+   On phones a tap would otherwise leave the hover state "stuck". */
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-primary-light);
+    box-shadow: var(--shadow-md);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--color-bg-secondary);
+    border-color: var(--color-gold);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--color-primary-lighter);
+    border-color: var(--color-gold);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+    background: #dc2626;
+  }
+
+  .btn-success:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+    background: #059669;
+  }
+}
+
+/* Immediate press feedback on every device. */
+.btn:active:not(:disabled) {
+  transform: scale(var(--press-scale));
+}
+
+.btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 .btn:disabled {
@@ -514,29 +559,61 @@ h1, h2, h3, h4, h5, h6 {
   transition: transform var(--transition-normal), box-shadow var(--transition-normal);
 }
 
-.card-hover:hover {
-  transform: translateY(-2px);
-}
+@media (hover: hover) and (pointer: fine) {
+  .card-hover:hover {
+    transform: translateY(-2px);
+  }
 
-/* Compatibility */
-.hover-scale:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
+  /* Compatibility */
+  .hover-scale:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-lg);
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────
    SKELETON LOADER
    ───────────────────────────────────────────────────────────── */
+/* A light band sweeps across the placeholder. It animates `transform` only,
+   which stays smooth on low-end Android phones. */
 .skeleton {
-  background: linear-gradient(90deg, var(--color-border-light) 25%, var(--color-bg-secondary) 50%, var(--color-border-light) 75%);
-  background-size: 200% 100%;
-  animation: shimmer 1.5s ease-in-out infinite;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--skeleton-base);
   border-radius: var(--radius-md);
+  isolation: isolate;
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, var(--skeleton-highlight) 50%, transparent 100%);
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Card-shaped container for grouped placeholders. */
+.skeleton-surface {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-card);
+}
+
+@keyframes skeleton-shimmer {
+  100% { transform: translateX(100%); }
 }
 
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    display: none;
+    animation: none;
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -604,13 +681,22 @@ h1, h2, h3, h4, h5, h6 {
 /* ─────────────────────────────────────────────────────────────
    MODAL & SHEET UTILITIES
    ───────────────────────────────────────────────────────────── */
-.modal-backdrop {
+.modal-backdrop,
+.app-overlay-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  z-index: 40;
+  background: rgb(21 21 21 / 0.45);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  z-index: var(--z-backdrop);
+  touch-action: none;
+}
+
+/* Bottom sheets rendered in the overlay layer. */
+.app-sheet {
+  max-height: 92vh; /* fallback when the inline dvh value is unsupported */
+  padding-left: var(--sal);
+  padding-right: var(--sar);
 }
 
 .modal-content {
@@ -633,6 +719,11 @@ h1, h2, h3, h4, h5, h6 {
   background: var(--color-border);
   border-radius: 2px;
   margin: 0 auto 1rem;
+}
+
+.sheet-handle-compact {
+  flex: 0 0 auto;
+  margin: 0.625rem auto 0.375rem;
 }
 
 /* ─────────────────────────────────────────────────────────────
@@ -701,6 +792,7 @@ a:focus:not(:focus-visible) {
   box-shadow: 0 1px 3px rgba(0,0,0,0.05);
 }
 
+/* Phone bottom navigation (hidden from 768px, where the sidebar takes over). */
 .bottom-nav {
   position: fixed;
   bottom: 0;
@@ -709,55 +801,85 @@ a:focus:not(:focus-visible) {
   display: flex;
   align-items: stretch;
   justify-content: space-around;
-  height: 64px;
-  padding: 0 0 env(safe-area-inset-bottom, 0);
-  background: var(--color-card);
+  height: calc(var(--bottom-nav-h) + var(--sab));
+  padding: 0 var(--sar) var(--sab) var(--sal);
+  background: rgb(255 255 255 / 0.96);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  backdrop-filter: saturate(160%) blur(14px);
   border-top: 1px solid var(--color-border);
   box-shadow: 0 -2px 12px rgb(37 37 37 / 0.05);
-  z-index: 30;
+  z-index: var(--z-nav);
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 768px) {
   .bottom-nav {
     display: none;
   }
 }
 
 .bottom-nav-item {
+  position: relative;
   flex: 1 1 0;
-  min-width: 0;
+  min-width: 44px;
+  min-height: 48px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.2rem;
+  gap: 0.25rem;
   padding: 0.25rem 0.125rem;
   border: 0;
   background: transparent;
-  color: var(--color-text-muted);
-  transition: color var(--transition-fast), background-color var(--transition-fast);
-  font-size: 0.68rem;
-  font-weight: 500;
+  color: #625e56;
+  transition: color var(--transition-fast);
+  font-size: 0.7rem;
+  font-weight: 650;
   cursor: pointer;
   text-decoration: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-.bottom-nav-item svg {
-  flex: 0 0 auto;
+.bottom-nav-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  transition: transform 160ms var(--ease-standard);
 }
 
-.bottom-nav-item span {
+.bottom-nav-icon svg {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+}
+
+.bottom-nav-label {
+  position: relative;
+  z-index: 1;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.bottom-nav-item:active,
+/* Active "pill" behind the icon (animated between tabs by Framer Motion). */
+.bottom-nav-indicator {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  z-index: 0;
+  width: 56px;
+  height: 30px;
+  margin-left: -28px;
+  border-radius: 999px;
+  background: #f1e8d8;
+}
+
 .bottom-nav-item.active {
-  color: #80622e;
-  background: #f8f5ef;
+  color: #5f4525;
+}
+
+.bottom-nav-item:active .bottom-nav-icon {
+  transform: scale(0.9);
 }
 
 .app-shell {
@@ -783,24 +905,29 @@ a:focus:not(:focus-visible) {
   overflow: hidden;
 }
 
+/* Compact app bar. With the default (white) iOS status bar the page starts
+   below the status bar, so --sat is 0 in portrait; it still protects
+   landscape and any browser that reports a top inset. */
 .app-header {
   position: relative;
-  z-index: 10;
+  z-index: var(--z-appbar);
   display: flex;
-  flex: 0 0 60px;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   min-width: 0;
+  min-height: calc(var(--app-bar-h) + var(--sat));
   gap: 0.75rem;
-  padding: 0 0.875rem;
+  padding: var(--sat) calc(1rem + var(--sar)) 0 calc(1rem + var(--sal));
   border-bottom: 1px solid var(--color-border);
   background: #fff;
 }
 
-.app-mobile-menu-button,
-.app-mobile-profile-button,
+.app-header-copy {
+  min-width: 0;
+}
+
 .app-collapse-button,
-.app-drawer-close,
 .app-more-close {
   display: inline-flex;
   flex: 0 0 auto;
@@ -817,14 +944,25 @@ a:focus:not(:focus-visible) {
   transition: color var(--transition-fast), background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
-.app-mobile-menu-button:hover,
-.app-mobile-profile-button:hover,
-.app-collapse-button:hover,
-.app-drawer-close:hover,
-.app-more-close:hover {
-  border-color: var(--color-border);
-  background: var(--color-bg);
-  color: var(--color-text);
+@media (hover: hover) and (pointer: fine) {
+  .app-collapse-button:hover,
+  .app-more-close:hover {
+    border-color: var(--color-border);
+    background: var(--color-bg);
+    color: var(--color-text);
+  }
+}
+
+.app-more-close {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--color-bg-secondary);
+}
+
+.app-collapse-button:active,
+.app-more-close:active {
+  transform: scale(0.94);
 }
 
 .app-header-title {
@@ -861,9 +999,10 @@ a:focus:not(:focus-visible) {
 .app-page-title {
   overflow: hidden;
   color: var(--color-text);
-  font-size: 0.875rem;
-  font-weight: 650;
-  line-height: 1.25rem;
+  font-size: 1rem;
+  font-weight: 680;
+  letter-spacing: -0.01em;
+  line-height: 1.3rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -886,11 +1025,42 @@ a:focus:not(:focus-visible) {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
+  min-height: 32px;
   gap: 0.375rem;
+  padding: 0 0.625rem;
+  border: 1px solid #d7e5dc;
+  border-radius: 999px;
+  background: #f2f7f3;
   color: var(--color-success);
   font-size: 0.75rem;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
+}
+
+.app-status.is-offline {
+  border-color: #eadfc7;
+  background: #fbf6eb;
+}
+
+.app-status.is-syncing {
+  border-color: #eadfc7;
+  background: #fbf6eb;
+}
+
+/* Count of offline sales waiting to sync. */
+.app-status-pending {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: #80622e;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .app-status.is-offline {
@@ -907,16 +1077,6 @@ a:focus:not(:focus-visible) {
 
 @keyframes app-sync-spin {
   to { transform: rotate(360deg); }
-}
-
-.app-pending-count {
-  color: var(--color-text-muted);
-  font-size: 0.7rem;
-  white-space: nowrap;
-}
-
-.app-mobile-profile-button {
-  border-radius: 50%;
 }
 
 .app-avatar {
@@ -967,24 +1127,31 @@ a:focus:not(:focus-visible) {
   text-transform: capitalize;
 }
 
-.app-mobile-menu-button,
-.app-mobile-profile-button {
-  display: inline-flex;
+.app-avatar-lg {
+  width: 44px;
+  height: 44px;
+  font-size: 0.95rem;
 }
 
 .app-desktop-user-name {
   display: none;
 }
 
+/* The app shell's only page scroller. Content reserves exactly the height of
+   the bottom navigation (plus the home-indicator inset) so nothing hides
+   underneath it. */
 .app-main-content {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(var(--bottom-nav-h) + var(--sab));
+  padding-left: var(--sal);
+  padding-right: var(--sar);
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  scroll-padding-bottom: calc(var(--bottom-nav-h) + var(--sab) + 12px);
 }
 
 .app-sidebar-brand {
@@ -1122,142 +1289,112 @@ a:focus:not(:focus-visible) {
   transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
-.app-logout-button:hover {
-  background: #f8f3ee;
-  color: #8c4e3e;
+@media (hover: hover) and (pointer: fine) {
+  .app-logout-button:hover {
+    background: #f8f3ee;
+    color: #8c4e3e;
+  }
 }
 
-.app-drawer-backdrop,
 .app-more-backdrop {
   position: fixed;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
+  z-index: var(--z-backdrop);
   background: rgb(25 24 22 / 0.42);
-  cursor: default;
+  touch-action: none;
 }
 
-.app-drawer-backdrop {
-  z-index: 60;
-}
-
-.app-drawer {
+/* Phone "More" sheet: account, remaining workspace pages, sync status, log out. */
+.app-more-sheet {
   position: fixed;
-  z-index: 61;
-  top: 0;
+  z-index: var(--z-sheet);
+  right: 0;
   bottom: 0;
   left: 0;
   display: flex;
   flex-direction: column;
-  width: min(340px, 88vw);
-  padding-top: env(safe-area-inset-top, 0);
-  padding-bottom: env(safe-area-inset-bottom, 0);
-  border-right: 1px solid var(--color-border);
+  max-height: 85vh;
+  max-height: min(85dvh, 640px);
+  /* Header, account card and footer (sync status + Log out) stay visible;
+     only the list of pages scrolls (see .app-more-links). */
+  overflow: hidden;
+  padding: 0 calc(1rem + var(--sar)) calc(1rem + var(--sab)) calc(1rem + var(--sal));
+  border: 1px solid var(--color-border);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
   background: #fff;
   box-shadow: var(--shadow-xl);
 }
 
-.app-drawer.is-right {
-  right: 0;
-  left: auto;
-  border-right: 0;
-  border-left: 1px solid var(--color-border);
-}
-
-.app-drawer-header {
-  display: flex;
-  flex: 0 0 62px;
-  align-items: center;
-  gap: 0.625rem;
-  padding: 0 0.875rem 0 1rem;
-  border-bottom: 1px solid var(--color-border-light);
-}
-
-.app-drawer-title {
-  flex: 1;
-  color: var(--color-text);
-  font-size: 0.84rem;
-  font-weight: 650;
-}
-
-.app-drawer-content {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0.875rem 1rem 1rem;
-}
-
-.app-drawer-profile {
+.app-more-account {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.25rem 0 1rem;
-  border-bottom: 1px solid var(--color-border-light);
+  margin-top: 0.875rem;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border-light);
+  border-radius: 14px;
+  background: var(--color-bg-secondary);
 }
 
-.app-drawer-profile .app-user-identity {
-  flex: 0 0 auto;
-}
-
-.app-drawer-user-details {
+.app-more-account-copy {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   min-width: 0;
-  gap: 0.2rem;
-  color: var(--color-text-secondary);
-  font-size: 0.73rem;
+  gap: 0.125rem;
 }
 
-.app-drawer-user-details span {
+.app-more-account-name,
+.app-more-account-email {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.app-drawer-user-details .app-drawer-user-role {
-  color: #80622e;
-  font-size: 0.68rem;
+.app-more-account-name {
+  color: var(--color-text);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.app-more-account-email {
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.app-more-account-role {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--color-gold-light);
+  border-radius: 999px;
+  background: #fff;
+  color: #70582e;
+  font-size: 0.7rem;
+  font-weight: 650;
   text-transform: capitalize;
 }
 
-.app-drawer-nav {
-  padding: 1rem 0 0.75rem;
-}
-
-.app-drawer-nav .app-nav-section-label {
-  padding-left: 0.75rem;
-}
-
-.app-drawer-logout {
+.app-more-logout {
+  display: inline-flex;
   flex: 0 0 auto;
-  margin-top: auto;
-  border-top: 1px solid var(--color-border-light);
-  border-radius: 0;
-  padding-top: 1rem;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 0.5rem;
+  padding: 0 1rem;
+  border: 1px solid #ead4cd;
+  border-radius: 12px;
+  background: #fff8f6;
+  color: #8d4a3e;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  cursor: pointer;
 }
 
-.app-more-backdrop {
-  z-index: 70;
-}
-
-.app-more-sheet {
-  position: fixed;
-  z-index: 71;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  max-height: min(78dvh, 620px);
-  overflow-y: auto;
-  padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom, 0px));
-  border: 1px solid var(--color-border);
-  border-bottom: 0;
-  border-radius: 16px 16px 0 0;
-  background: #fff;
-  box-shadow: var(--shadow-xl);
+.app-more-logout:active {
+  transform: scale(var(--press-scale));
 }
 
 .app-more-sheet-header {
@@ -1287,9 +1424,21 @@ a:focus:not(:focus-visible) {
 
 .app-more-links {
   display: grid;
+  flex: 1 1 auto;
+  min-height: 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
   gap: 0.5rem;
   padding: 0.875rem 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app-more-sheet-header,
+.app-more-account,
+.app-more-footer {
+  flex: 0 0 auto;
 }
 
 .app-more-link {
@@ -1356,36 +1505,30 @@ a:focus:not(:focus-visible) {
 @media (max-width: 359px) {
   .app-header {
     gap: 0.375rem;
-    padding-right: 0.5rem;
-    padding-left: 0.5rem;
-  }
-
-  .app-mobile-menu-button,
-  .app-mobile-profile-button {
-    width: 36px;
-    height: 36px;
+    padding-right: calc(0.625rem + var(--sar));
+    padding-left: calc(0.625rem + var(--sal));
   }
 
   .app-mobile-brand-mark {
     display: none;
   }
 
-  .app-page-context,
-  .app-pending-count {
+  .app-page-context {
     display: none;
   }
 
-  .app-status span {
+  .app-status-label {
     display: none;
   }
 
   .app-status {
-    gap: 0;
+    gap: 0.25rem;
+    padding: 0 0.5rem;
   }
 
   .app-more-sheet {
-    padding-right: 0.75rem;
-    padding-left: 0.75rem;
+    padding-right: calc(0.75rem + var(--sar));
+    padding-left: calc(0.75rem + var(--sal));
   }
 
   .app-more-links {
@@ -1393,7 +1536,10 @@ a:focus:not(:focus-visible) {
   }
 }
 
-@media (min-width: 1024px) {
+/* Tablets and desktops use the sidebar instead of the bottom navigation.
+   From 768px to 1023px the sidebar is always the compact icon rail
+   (AppLayout applies .sidebar-collapsed); from 1024px it can be expanded. */
+@media (min-width: 768px) {
   .app-sidebar {
     z-index: 11;
     display: flex;
@@ -1401,6 +1547,7 @@ a:focus:not(:focus-visible) {
     flex-direction: column;
     min-width: 0;
     overflow: hidden;
+    padding-left: var(--sal);
     border-right: 1px solid var(--color-border);
     background: #fff;
     transition: flex-basis var(--transition-normal);
@@ -1411,7 +1558,7 @@ a:focus:not(:focus-visible) {
   }
 
   .app-shell.sidebar-collapsed .app-sidebar {
-    flex-basis: 76px;
+    flex-basis: calc(76px + var(--sal));
   }
 
   .app-shell.sidebar-collapsed .app-sidebar-brand {
@@ -1479,12 +1626,10 @@ a:focus:not(:focus-visible) {
   }
 
   .app-header {
-    flex-basis: 64px;
-    padding: 0 1.75rem;
+    min-height: calc(64px + var(--sat));
+    padding: var(--sat) calc(1.75rem + var(--sar)) 0 1.75rem;
   }
 
-  .app-mobile-menu-button,
-  .app-mobile-profile-button,
   .app-mobile-brand-mark {
     display: none;
   }
@@ -1508,30 +1653,24 @@ a:focus:not(:focus-visible) {
   }
 
   .app-main-content {
-    padding-bottom: 1.5rem;
-  }
-
-  .dashboard-floating-actions {
-    position: fixed;
-    right: 1rem;
-    bottom: 2rem;
-    z-index: 40;
-    width: auto;
-  }
-
-  .app-drawer,
-  .app-drawer-backdrop {
-    display: none;
+    padding-bottom: calc(1.5rem + var(--sab));
+    padding-left: 0;
+    scroll-padding-bottom: 1.5rem;
   }
 
   .app-more-sheet,
   .app-more-backdrop {
     display: none;
   }
+}
 
-  .app-more-close,
-  .app-drawer-close {
-    display: inline-flex;
+@media (min-width: 1024px) {
+  .dashboard-floating-actions {
+    position: fixed;
+    right: 1rem;
+    bottom: 2rem;
+    z-index: var(--z-fab);
+    width: auto;
   }
 }
 
@@ -1740,53 +1879,25 @@ a:focus:not(:focus-visible) {
 }
 
 
-/* Phase 17: phone-first navigation sizing, icon clarity and route skeletons. */
-.bottom-nav {
-  height: calc(64px + env(safe-area-inset-bottom, 0px));
-  padding: 0.2rem 0 env(safe-area-inset-bottom, 0px);
-  background: rgb(255 255 255 / 0.98);
-  -webkit-backdrop-filter: saturate(160%) blur(14px);
-  backdrop-filter: saturate(160%) blur(14px);
-}
-.bottom-nav-item {
-  min-width: 44px;
-  min-height: 48px;
-  gap: 0.25rem;
-  font-size: 0.7rem;
-  font-weight: 650;
-  color: #625e56;
-}
+/* Phase 17: phone-first navigation sizing, icon clarity and route skeletons.
+   Bottom-navigation, app-bar and safe-area sizing now live in the navigation
+   and app-shell sections above (Phase 1 of the mobile UI work). */
 .bottom-nav-item svg {
-  width: 22px;
-  height: 22px;
   stroke-width: 2;
 }
-.bottom-nav-item.active {
-  color: #5f4525;
-  background: #f5efe4;
-}
 .bottom-nav-item:focus-visible,
-.app-mobile-menu-button:focus-visible,
-.app-mobile-profile-button:focus-visible,
 .app-nav-link:focus-visible,
-.app-more-link:focus-visible {
+.app-more-link:focus-visible,
+.app-more-close:focus-visible,
+.app-more-logout:focus-visible,
+.app-collapse-button:focus-visible,
+.app-toast-close:focus-visible {
   outline: 3px solid rgb(197 164 109 / 0.55);
   outline-offset: -2px;
-}
-.app-mobile-menu-button,
-.app-mobile-profile-button {
-  width: 44px;
-  height: 44px;
 }
 .app-nav-link,
 .app-logout-button {
   min-height: 48px;
-}
-.app-header {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-.app-main-content {
-  scroll-padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
 }
 .page-loading {
   display: grid;
@@ -1864,4 +1975,96 @@ a:focus:not(:focus-visible) {
   .page-loading-block,
   .page-loading-card,
   .page-loading-row { animation: none; background: #f1efea; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   TOUCH FEEDBACK
+   ───────────────────────────────────────────────────────────── */
+.app-icon-button {
+  transition: transform 140ms var(--ease-standard), background-color var(--transition-fast);
+}
+
+.app-icon-button:active {
+  transform: scale(0.94);
+}
+
+/* ─────────────────────────────────────────────────────────────
+   NOTIFICATIONS (components/ui/AppToaster.jsx)
+   Shown below the status bar / notch; never cover the bottom of the screen.
+   ───────────────────────────────────────────────────────────── */
+.app-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: min(420px, calc(100vw - 24px - var(--sal) - var(--sar)));
+  min-height: 56px;
+  padding: 0.375rem 0.25rem 0.375rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 0.97);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  backdrop-filter: saturate(180%) blur(16px);
+  box-shadow: 0 10px 30px rgb(21 21 21 / 0.12), 0 2px 6px rgb(21 21 21 / 0.06);
+  color: var(--color-text);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.app-toast--error {
+  border-color: #ead4cd;
+}
+
+.app-toast-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.app-toast-icon--success { background: #e3f1e8; color: var(--color-success); }
+.app-toast-icon--error { background: #fbeceb; color: var(--color-danger); }
+.app-toast-icon--info,
+.app-toast-icon--loading { background: #f4eee3; color: #80622e; }
+.app-toast-icon--custom { background: var(--color-bg-secondary); font-size: 1rem; }
+
+.app-toast-message {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 0.875rem;
+  font-weight: 550;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.app-toast-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-toast-close:hover {
+    background: var(--color-bg-secondary);
+    color: var(--color-text);
+  }
+}
+
+.app-toast-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 999px;
+  animation: app-sync-spin 0.8s linear infinite;
 }

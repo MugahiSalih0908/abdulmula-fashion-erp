@@ -2,8 +2,8 @@
 import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Toaster } from 'react-hot-toast';
 import useAuthStore from './store/authStore';
+import AppToaster from './components/ui/AppToaster';
 import ProtectedRoute from './components/ProtectedRoute';
 import AppLayout from './components/layout/AppLayout';
 import PageLoadingFallback from './components/PageLoadingFallback';
@@ -103,19 +103,7 @@ export default function App() {
         </Suspense>
       </BrowserRouter>
 
-      <Toaster
-        position="top-center"
-        toastOptions={{
-          duration: 4000,
-          style: {
-            borderRadius: '14px',
-            fontSize: '14px',
-            fontWeight: 500,
-            maxWidth: 'min(360px, calc(100vw - 32px))',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.12)'
-          }
-        }}
-      />
+      <AppToaster />
     </QueryClientProvider>
   );
 }

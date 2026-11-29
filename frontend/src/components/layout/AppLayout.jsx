@@ -1,17 +1,20 @@
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion';
 import {
   Activity, Archive, BarChart3, BookOpen, ChevronRight, ClipboardList, Mail, Receipt,
-  LayoutDashboard, LogOut, Menu, Package, PanelLeftClose,
+  LayoutDashboard, LogOut, Package, PanelLeftClose,
   PanelLeftOpen, Settings, ShieldCheck, ShoppingCart, Truck, UserCog, Users,
   Wallet, Wifi, WifiOff, X
 } from 'lucide-react';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useRole } from '../../hooks/useRole';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import useAuthStore from '../../store/authStore';
+import { ScrollContainerContext } from '../../context/ScrollContainerContext';
 import BottomNav from './BottomNav';
-import Drawer from './Drawer';
+import Portal from '../overlay/Portal';
+import { useOverlay } from '../overlay/useOverlay';
 import PageLoadingFallback from '../PageLoadingFallback';
 
 const NAV_ITEMS = [
@@ -39,23 +42,37 @@ const PRIMARY_TABS = [
   { to: '/customers', label: 'People', icon: Users },
 ];
 
+// Phones use the bottom navigation + More sheet. Tablets get a compact icon
+// sidebar, and desktops the full sidebar (which can still be collapsed).
+const PHONE_QUERY = '(max-width: 767.98px)';
+const TABLET_RAIL_QUERY = '(min-width: 768px) and (max-width: 1023.98px)';
+
 function getInitials(name) {
   return name?.trim()?.charAt(0)?.toUpperCase() || 'U';
 }
 
-function StatusIndicator({ isOnline, isSyncing, compact = false }) {
+function isPlainLeftClick(event) {
+  return !event.defaultPrevented && event.button === 0
+    && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
+function StatusIndicator({ isOnline, isSyncing, pendingCount = 0 }) {
   const Icon = isOnline ? Wifi : WifiOff;
   const label = isSyncing ? 'Syncing' : isOnline ? 'Online' : 'Offline';
+  const pendingLabel = pendingCount > 0 ? `${pendingCount} offline sale${pendingCount === 1 ? '' : 's'} waiting to sync` : '';
 
   return (
     <span
       className={`app-status ${isOnline ? 'is-online' : 'is-offline'} ${isSyncing ? 'is-syncing' : ''}`}
       role="status"
       aria-live="polite"
-      title={label}
+      title={[label, pendingLabel].filter(Boolean).join(' · ')}
     >
       {isSyncing ? <Activity size={15} aria-hidden="true" /> : <Icon size={15} aria-hidden="true" />}
-      {!compact && <span>{label}</span>}
+      <span className="app-status-label">{label}</span>
+      {pendingCount > 0 && (
+        <span className="app-status-pending" aria-label={pendingLabel}>{pendingCount}</span>
+      )}
     </span>
   );
 }
@@ -93,16 +110,21 @@ function UserIdentity({ user, compact = false }) {
 
 export default function AppLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreDialogRef = useRef(null);
   const moreCloseRef = useRef(null);
+  const moreOpenedAtRef = useRef(null);
+  const mainRef = useRef(null);
   const { isOnline, pendingCount, isSyncing } = useOnlineStatus();
   const user = useAuthStore(state => state.user);
   const logout = useAuthStore(state => state.logout);
   const navigate = useNavigate();
   const location = useLocation();
   const { can } = useRole();
+  const reduceMotion = useReducedMotion();
+  const isPhone = useMediaQuery(PHONE_QUERY);
+  const isTabletRail = useMediaQuery(TABLET_RAIL_QUERY);
+  const collapsed = sidebarCollapsed || isTabletRail;
 
   const navigationItems = NAV_ITEMS.filter(item => !item.permission || can[item.permission]);
   const primaryItems = PRIMARY_TABS.filter(item => navigationItems.some(nav => nav.to === item.to));
@@ -110,246 +132,207 @@ export default function AppLayout() {
   const currentPage = navigationItems.find(item => item.to === location.pathname);
   const isMoreActive = moreItems.some(item => item.to === location.pathname);
 
+  const closeMore = useCallback(() => setMoreOpen(false), []);
+  const { closeThen: closeMoreThen } = useOverlay({
+    open: moreOpen,
+    onClose: closeMore,
+    containerRef: moreDialogRef,
+    initialFocusRef: moreCloseRef
+  });
+
+  const openMore = () => {
+    moreOpenedAtRef.current = window.location.pathname;
+    setMoreOpen(true);
+  };
+
+  // Close the More sheet when the user leaves the page it was opened on (for
+  // example Back across pages). The comparison uses the address at the moment
+  // it opened, so tapping More while the next page is still loading does not
+  // make the sheet close again as soon as that page appears.
   useEffect(() => {
-    setDrawerOpen(false);
-    setMoreOpen(false);
+    if (moreOpenedAtRef.current !== null && location.pathname !== moreOpenedAtRef.current) {
+      setMoreOpen(false);
+    }
   }, [location.pathname]);
 
+  // The More sheet only exists on phones; close it if the screen grows.
   useEffect(() => {
-    if (!moreOpen) return undefined;
-
-    const previousOverflow = document.body.style.overflow;
-    const previouslyFocused = document.activeElement;
-    const focusableSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-    const handleKeyDown = event => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setMoreOpen(false);
-        return;
-      }
-
-      if (event.key !== 'Tab') return;
-      const focusable = Array.from(
-        moreDialogRef.current?.querySelectorAll(focusableSelector) || []
-      ).filter(element => element.getClientRects().length > 0);
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-
-      if (!first || !last) {
-        event.preventDefault();
-        moreDialogRef.current?.focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.body.style.overflow = 'hidden';
-    document.addEventListener('keydown', handleKeyDown);
-    moreCloseRef.current?.focus();
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener('keydown', handleKeyDown);
-      if (previouslyFocused instanceof HTMLElement && previouslyFocused.isConnected) {
-        previouslyFocused.focus();
-      }
-    };
-  }, [moreOpen]);
+    if (!isPhone) setMoreOpen(false);
+  }, [isPhone]);
 
   const handleLogout = () => {
-    setDrawerOpen(false);
     setMoreOpen(false);
     logout();
     navigate('/login');
   };
 
-  const closeDrawer = () => setDrawerOpen(false);
+  // Navigating from inside the More sheet first removes its history entry,
+  // so one Back press returns to the page the sheet was opened on.
+  const navigateFromMore = (event, to) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    closeMoreThen(() => navigate(to));
+  };
+
+  const logoutFromMore = () => closeMoreThen(handleLogout);
 
   return (
-    <div className={`app-shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
-      <a className="app-skip-link" href="#main-content">Skip to main content</a>
-      <aside className="app-sidebar" aria-label="Main navigation">
-        <div className="app-sidebar-brand">
-          <NavLink to="/dashboard" className="app-brand" aria-label="Abdulmula Fashion dashboard">
-            <span className="app-brand-mark" aria-hidden="true">AF</span>
-            <span className="app-brand-copy">
-              <span className="app-brand-name">Abdulmula Fashion</span>
-              <span className="app-brand-subtitle">Enterprise</span>
-            </span>
-          </NavLink>
-          <button
-            type="button"
-            className="app-collapse-button"
-            onClick={() => setSidebarCollapsed(value => !value)}
-            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          >
-            {sidebarCollapsed
-              ? <PanelLeftOpen size={18} aria-hidden="true" />
-              : <PanelLeftClose size={18} aria-hidden="true" />}
-          </button>
-        </div>
-
-        <nav className="app-sidebar-nav" aria-label="Workspace">
-          <p className="app-nav-section-label">Workspace</p>
-          <NavigationLinks items={navigationItems} collapsed={sidebarCollapsed} />
-        </nav>
-
-        <div className="app-sidebar-footer">
-          <UserIdentity user={user} compact={sidebarCollapsed} />
-          <button
-            type="button"
-            className="app-logout-button"
-            onClick={handleLogout}
-            title={sidebarCollapsed ? 'Log out' : undefined}
-            aria-label="Log out"
-          >
-            <LogOut size={18} aria-hidden="true" />
-            <span className="app-nav-label">Log out</span>
-          </button>
-        </div>
-      </aside>
-
-      <div className="app-main-column">
-        <header className="app-header">
-          <button
-            type="button"
-            className="app-mobile-menu-button"
-            onClick={() => setDrawerOpen(true)}
-            aria-label="Open navigation menu"
-            aria-expanded={drawerOpen}
-            aria-controls="app-mobile-drawer"
-          >
-            <Menu size={21} aria-hidden="true" />
-          </button>
-
-          <div className="app-header-title">
-            <span className="app-mobile-brand-mark" aria-hidden="true">AF</span>
-            <div>
-              <p className="app-page-title">{currentPage?.label || 'Workspace'}</p>
-              <p className="app-page-context">Abdulmula Fashion ERP</p>
-            </div>
+    <MotionConfig reducedMotion="user">
+      <div className={`app-shell${collapsed ? ' sidebar-collapsed' : ''}`}>
+        <a className="app-skip-link" href="#main-content">Skip to main content</a>
+        <aside className="app-sidebar" aria-label="Main navigation">
+          <div className="app-sidebar-brand">
+            <NavLink to="/dashboard" className="app-brand" aria-label="Abdulmula Fashion dashboard">
+              <span className="app-brand-mark" aria-hidden="true">AF</span>
+              <span className="app-brand-copy">
+                <span className="app-brand-name">Abdulmula Fashion</span>
+                <span className="app-brand-subtitle">Enterprise</span>
+              </span>
+            </NavLink>
+            {!isTabletRail && (
+              <button
+                type="button"
+                className="app-collapse-button"
+                onClick={() => setSidebarCollapsed(value => !value)}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              >
+                {sidebarCollapsed
+                  ? <PanelLeftOpen size={18} aria-hidden="true" />
+                  : <PanelLeftClose size={18} aria-hidden="true" />}
+              </button>
+            )}
           </div>
 
-          <div className="app-header-actions">
-            <StatusIndicator isOnline={isOnline} isSyncing={isSyncing} />
-            {pendingCount > 0 && (
-              <span className="app-pending-count" title={`${pendingCount} offline sale(s) awaiting sync`}>
-                {pendingCount} pending
-              </span>
-            )}
+          <nav className="app-sidebar-nav" aria-label="Workspace">
+            <p className="app-nav-section-label">Workspace</p>
+            <NavigationLinks items={navigationItems} collapsed={collapsed} />
+          </nav>
+
+          <div className="app-sidebar-footer">
+            <UserIdentity user={user} compact={collapsed} />
             <button
               type="button"
-              className="app-mobile-profile-button"
-              onClick={() => setMoreOpen(true)}
-              aria-label="Open account and more navigation"
-              aria-haspopup="dialog"
-              aria-expanded={moreOpen}
+              className="app-logout-button"
+              onClick={handleLogout}
+              title={collapsed ? 'Log out' : undefined}
+              aria-label="Log out"
             >
-              <UserIdentity user={user} compact />
+              <LogOut size={18} aria-hidden="true" />
+              <span className="app-nav-label">Log out</span>
             </button>
-            <span className="app-desktop-user-name">{user?.name || 'Account'}</span>
           </div>
-        </header>
+        </aside>
 
-        <div className="app-main-content" id="main-content" tabIndex={-1}>
-          <Suspense fallback={<PageLoadingFallback />}>
-            <Outlet />
-          </Suspense>
+        <div className="app-main-column">
+          <header className="app-header">
+            <div className="app-header-title">
+              <span className="app-mobile-brand-mark" aria-hidden="true">AF</span>
+              <div className="app-header-copy">
+                <p className="app-page-title">{currentPage?.label || 'Workspace'}</p>
+                <p className="app-page-context">Abdulmula Fashion ERP</p>
+              </div>
+            </div>
+
+            <div className="app-header-actions">
+              <StatusIndicator isOnline={isOnline} isSyncing={isSyncing} pendingCount={pendingCount} />
+              <span className="app-desktop-user-name">{user?.name || 'Account'}</span>
+            </div>
+          </header>
+
+          <ScrollContainerContext.Provider value={mainRef}>
+            <div className="app-main-content" id="main-content" tabIndex={-1} ref={mainRef}>
+              <Suspense fallback={<PageLoadingFallback />}>
+                <Outlet />
+              </Suspense>
+            </div>
+          </ScrollContainerContext.Provider>
         </div>
+
+        <BottomNav
+          items={primaryItems.map(item => ({
+            path: item.to,
+            label: item.label,
+            icon: <item.icon size={22} strokeWidth={2} aria-hidden="true" />,
+          }))}
+          onMoreClick={openMore}
+          isMoreActive={isMoreActive}
+          isMoreOpen={moreOpen}
+        />
+
+        <Portal>
+          <AnimatePresence>
+            {moreOpen && (
+              <>
+                <motion.div
+                  className="app-more-backdrop"
+                  aria-hidden="true"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={closeMore}
+                />
+                <motion.section
+                  ref={moreDialogRef}
+                  className="app-more-sheet"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="app-more-title"
+                  tabIndex={-1}
+                  initial={reduceMotion ? { opacity: 0 } : { y: '100%' }}
+                  animate={reduceMotion ? { opacity: 1 } : { y: 0 }}
+                  exit={reduceMotion ? { opacity: 0 } : { y: '100%' }}
+                  transition={reduceMotion ? { duration: 0.12 } : { type: 'spring', damping: 30, stiffness: 320 }}
+                >
+                  <div className="sheet-handle sheet-handle-compact" aria-hidden="true" />
+                  <div className="app-more-sheet-header">
+                    <div>
+                      <h2 id="app-more-title" className="app-more-sheet-title">More</h2>
+                      <p className="app-more-sheet-subtitle">Your workspace and account</p>
+                    </div>
+                    <button ref={moreCloseRef} type="button" className="app-more-close" onClick={closeMore} aria-label="Close more menu">
+                      <X size={20} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="app-more-account">
+                    <span className="app-avatar app-avatar-lg" aria-hidden="true">{getInitials(user?.name)}</span>
+                    <div className="app-more-account-copy">
+                      <span className="app-more-account-name">{user?.name || 'Account'}</span>
+                      {user?.email && <span className="app-more-account-email">{user.email}</span>}
+                    </div>
+                    <span className="app-more-account-role">{user?.role || 'User'}</span>
+                  </div>
+
+                  <nav className="app-more-links" aria-label="More workspace pages">
+                    {moreItems.map(({ to, label, icon: Icon }) => (
+                      <NavLink
+                        key={to}
+                        to={to}
+                        end
+                        onClick={event => navigateFromMore(event, to)}
+                        className={({ isActive }) => `app-more-link${isActive ? ' is-active' : ''}`}
+                      >
+                        <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
+                        <span>{label}</span>
+                        <ChevronRight size={17} className="app-more-chevron" aria-hidden="true" />
+                      </NavLink>
+                    ))}
+                  </nav>
+
+                  <div className="app-more-footer">
+                    <StatusIndicator isOnline={isOnline} isSyncing={isSyncing} pendingCount={pendingCount} />
+                    <button type="button" className="app-more-logout" onClick={logoutFromMore}>
+                      <LogOut size={18} aria-hidden="true" />
+                      <span>Log out</span>
+                    </button>
+                  </div>
+                </motion.section>
+              </>
+            )}
+          </AnimatePresence>
+        </Portal>
       </div>
-
-      <BottomNav
-        items={primaryItems.map(item => ({
-          path: item.to,
-          label: item.label,
-          icon: <item.icon size={20} strokeWidth={1.8} aria-hidden="true" />,
-        }))}
-        onMoreClick={() => setMoreOpen(true)}
-        isMoreActive={isMoreActive}
-        isMoreOpen={moreOpen}
-      />
-
-      <Drawer isOpen={drawerOpen} onClose={closeDrawer} id="app-mobile-drawer">
-        <div className="app-drawer-profile">
-          <UserIdentity user={user} compact />
-          <div className="app-drawer-user-details">
-            <span>{user?.name || 'Account'}</span>
-            <span>{user?.email || 'Signed in'}</span>
-            <span className="app-drawer-user-role">{user?.role || 'User'}</span>
-          </div>
-        </div>
-        <nav className="app-drawer-nav" aria-label="Workspace">
-          <p className="app-nav-section-label">Workspace</p>
-          <NavigationLinks items={navigationItems} onNavigate={closeDrawer} />
-        </nav>
-        <button type="button" className="app-logout-button app-drawer-logout" onClick={handleLogout}>
-          <LogOut size={18} aria-hidden="true" />
-          <span>Log out</span>
-        </button>
-      </Drawer>
-
-      <AnimatePresence>
-        {moreOpen && (
-          <>
-            <motion.button
-              type="button"
-              className="app-more-backdrop"
-              aria-label="Dismiss more menu"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setMoreOpen(false)}
-            />
-            <motion.section
-              ref={moreDialogRef}
-              className="app-more-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-label="More navigation"
-              tabIndex={-1}
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
-            >
-              <div className="app-more-sheet-header">
-                <div>
-                  <p className="app-more-sheet-title">More</p>
-                  <p className="app-more-sheet-subtitle">Your workspace and account</p>
-                </div>
-                <button ref={moreCloseRef} type="button" className="app-more-close" onClick={() => setMoreOpen(false)} aria-label="Close more menu">
-                  <X size={20} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="app-more-links">
-                {moreItems.map(({ to, label, icon: Icon }) => (
-                  <NavLink
-                    key={to}
-                    to={to}
-                    end
-                    onClick={() => setMoreOpen(false)}
-                    className={({ isActive }) => `app-more-link${isActive ? ' is-active' : ''}`}
-                  >
-                    <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
-                    <span>{label}</span>
-                    <ChevronRight size={17} className="app-more-chevron" aria-hidden="true" />
-                  </NavLink>
-                ))}
-              </div>
-              <div className="app-more-footer">
-                <StatusIndicator isOnline={isOnline} isSyncing={isSyncing} />
-                {pendingCount > 0 && <span>{pendingCount} sale(s) pending sync</span>}
-              </div>
-            </motion.section>
-          </>
-        )}
-      </AnimatePresence>
-    </div>
+    </MotionConfig>
   );
 }

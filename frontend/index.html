@@ -3,17 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#111111" />
+  <!-- White status bar with dark text/icons on Android (matches the white app bar). -->
+  <meta name="theme-color" content="#ffffff" />
   <title>Abdulmula Fashion ERP</title>
   <meta name="description" content="Premium POS & ERP — Abdulmula Fashion, Juba, South Sudan" />
-  <meta name="theme-color" content="#111111" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <!-- iOS: standard white status bar with dark clock/battery; the app starts below it. -->
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="AF ERP" />
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-  <link rel="manifest" href="/manifest.json" />
+  <!-- The web app manifest link is injected by vite-plugin-pwa (manifest.webmanifest). -->
 </head>
 <body>
   <div id="root"></div>

@@ -5,9 +5,13 @@ import { readFileSync } from 'node:fs';
 const read = path => readFileSync(path, 'utf8');
 
 const appLayout = read('src/components/layout/AppLayout.jsx');
-const drawer = read('src/components/layout/Drawer.jsx');
 const sheet = read('src/components/ui/Sheet.jsx');
 const css = read('src/index.css');
+// Shared overlay behaviour (moved out of each overlay in Phase 1 of the mobile UI work).
+const overlayHook = read('src/components/overlay/useOverlay.js');
+const overlayStack = read('src/components/overlay/overlayStack.mjs');
+const focusTrap = read('src/hooks/useFocusTrap.js');
+const scrollLock = read('src/hooks/useScrollLock.js');
 
 const pageSources = {
   customers: read('src/pages/CustomersPage.jsx'),
@@ -20,35 +24,50 @@ const pageSources = {
 
 test('application shell has one content landmark target and a keyboard skip link', () => {
   assert.match(appLayout, /className="app-skip-link" href="#main-content"/);
-  assert.match(appLayout, /<div className="app-main-content" id="main-content" tabIndex=\{-1\}>/);
+  // The scroll container may also carry a ref (shared with pages), but it must keep
+  // its class, id and programmatic-focus tabIndex on the same element.
+  assert.match(appLayout, /<div className="app-main-content" id="main-content" tabIndex=\{-1\}(?: ref=\{mainRef\})?>/);
   assert.doesNotMatch(appLayout, /<main className="app-main-content"/);
 });
 
-test('reusable sheets expose modal semantics, trap focus and restore prior focus', () => {
-  assert.match(sheet, /role="dialog"/);
-  assert.match(sheet, /aria-modal="true"/);
-  assert.match(sheet, /event\.key === 'Escape'/);
-  assert.match(sheet, /event\.key !== 'Tab'/);
-  assert.match(sheet, /last\.focus\(\)/);
-  assert.match(sheet, /previouslyFocused\.focus\(\)/);
-  assert.match(sheet, /document\.body\.style\.overflow = 'hidden'/);
+test('shared overlay behaviour handles Escape, traps focus, restores focus and locks scrolling', () => {
+  // Escape closes only the topmost overlay (handled once, in the shared stack).
+  assert.match(overlayStack, /event\.key !== 'Escape'/);
+  assert.match(overlayStack, /top\.requestClose\('escape'\)/);
+  // Tab cycles inside the overlay and focus returns to where it was.
+  assert.match(focusTrap, /event\.key !== 'Tab'/);
+  assert.match(focusTrap, /last\.focus\(\)/);
+  assert.match(focusTrap, /first\.focus\(\)/);
+  assert.match(focusTrap, /previouslyFocused\.focus\(/);
+  // Scrolling is locked on <body> and on the app shell's real scroller.
+  assert.match(scrollLock, /document\.body\.style\.overflow = 'hidden'/);
+  assert.match(scrollLock, /APP_SCROLLER_ID = 'main-content'/);
+  assert.match(scrollLock, /scroller\.style\.overflowY = 'hidden'/);
+  // The hook wires all of the above together.
+  assert.match(overlayHook, /useFocusTrap\(containerRef/);
+  assert.match(overlayHook, /useScrollLock\(/);
+  assert.match(overlayHook, /overlayManager\.open\(/);
 });
 
-test('mobile navigation drawer retains keyboard focus management', () => {
-  assert.match(drawer, /role="dialog"/);
-  assert.match(drawer, /aria-modal="true"/);
-  assert.match(drawer, /event\.key === 'Escape'/);
-  assert.match(drawer, /event\.key !== 'Tab'/);
-  assert.match(drawer, /previouslyFocused\.focus\(\)/);
+test('reusable sheets expose modal semantics and use the shared overlay behaviour', () => {
+  assert.match(sheet, /role="dialog"/);
+  assert.match(sheet, /aria-modal="true"/);
+  assert.match(sheet, /<Portal>/);
+  assert.match(sheet, /useOverlay\(\{ open, onClose: requestClose, containerRef: dialogRef/);
+});
+
+test('phone navigation has no hamburger drawer and the More sheet is an accessible dialog', () => {
+  assert.doesNotMatch(appLayout, /import Drawer/);
+  assert.doesNotMatch(appLayout, /app-mobile-menu-button/);
+  assert.doesNotMatch(appLayout, /app-mobile-profile-button/);
+  assert.match(appLayout, /className="app-more-sheet"\s+role="dialog"\s+aria-modal="true"/);
 });
 
 test('more navigation dialog traps focus and restores scroll and focus', () => {
   assert.match(appLayout, /moreDialogRef/);
   assert.match(appLayout, /moreCloseRef/);
   assert.match(appLayout, /aria-modal="true"/);
-  assert.match(appLayout, /event\.key === 'Escape'/);
-  assert.match(appLayout, /event\.key !== 'Tab'/);
-  assert.match(appLayout, /previouslyFocused\.focus\(\)/);
+  assert.match(appLayout, /useOverlay\(\{\s*open: moreOpen,\s*onClose: closeMore,\s*containerRef: moreDialogRef,\s*initialFocusRef: moreCloseRef/);
 });
 
 test('layout defines phone, compact-phone and desktop breakpoints with safe-area handling', () => {

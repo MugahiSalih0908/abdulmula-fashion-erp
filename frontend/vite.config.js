@@ -19,15 +19,18 @@ export default defineConfig({
         name:             'Abdulmula Fashion ERP',
         short_name:       'AF ERP',
         description:      'Premium POS & ERP — Abdulmula Fashion, Juba, South Sudan',
-        theme_color:      '#111111',
-        background_color: '#111111',
+        // White status / title bar to match the white app bar (Android installed app).
+        theme_color:      '#ffffff',
+        background_color: '#ffffff',
         display:          'standalone',
         orientation:      'portrait-primary',
         start_url:        '/',
         scope:            '/',
         icons: [
-          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any'      },
-          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+          { src: '/icons/icon-192.png',          sizes: '192x192', type: 'image/png', purpose: 'any'      },
+          { src: '/icons/icon-512.png',          sizes: '512x512', type: 'image/png', purpose: 'any'      },
+          // Same AF logo, padded into the maskable safe zone so Android never crops it.
+          { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
         ],
         shortcuts: [
           { name: 'POS',       url: '/pos',       icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
@@ -70,7 +73,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: 'https://abdulmula-fashion-erp.onrender.com/api', changeOrigin: true }
+      // Development safety: the dev server never forwards anything to production.
+      // /api goes to the local mock API (npm run dev:mock), which only serves sample data.
+      '/api': { target: 'http://127.0.0.1:5199', changeOrigin: true }
     }
   }
 });

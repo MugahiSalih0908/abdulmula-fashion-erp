@@ -1,22 +1,32 @@
 // src/services/api.js
 
 import axios from 'axios';
+import { resolveApiConfig } from './apiConfig.mjs';
 
-const configuredApiUrl =
-  import.meta.env.VITE_API_URL?.trim() ||
-  'https://abdulmula-fashion-erp.onrender.com/api';
+// Development safety guard: in `vite` dev mode a missing, invalid or production
+// API URL is refused (see apiConfig.mjs). Production builds are unchanged.
+const apiConfig = resolveApiConfig({
+  configuredUrl: import.meta.env.VITE_API_URL,
+  isDev: import.meta.env.DEV,
+  allowRemoteDevApi: import.meta.env.VITE_ALLOW_REMOTE_DEV_API === 'true'
+});
 
-export const API_BASE_URL = `${configuredApiUrl
-  .trim()
-  .replace(/\/+$/, '')
-  .replace(/(?:\/api)+$/i, '')}/api`;
+export const API_BASE_URL = apiConfig.baseUrl;
+export const API_CONFIG_ERROR = apiConfig.error;
+
+if (API_CONFIG_ERROR) {
+  console.error(API_CONFIG_ERROR.message);
+}
 
 const api = axios.create({
   baseURL: API_BASE_URL,
   timeout: 15000,
   headers: {
     'Content-Type': 'application/json'
-  }
+  },
+  // When the development API configuration is unsafe, every request fails
+  // inside the browser and nothing is sent over the network.
+  ...(API_CONFIG_ERROR ? { adapter: () => Promise.reject(API_CONFIG_ERROR) } : {})
 });
 
 // ── Attach JWT token ─────────────────────────────

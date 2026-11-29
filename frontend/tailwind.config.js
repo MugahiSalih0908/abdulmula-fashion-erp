@@ -1,6 +1,11 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{js,jsx}'],
+  // `hover:` utilities only apply on devices that really hover (mouse/trackpad),
+  // so taps on phones never leave "stuck" hover states behind.
+  future: {
+    hoverOnlyWhenSupported: true,
+  },
   theme: {
     extend: {
       colors: {
@@ -55,12 +60,34 @@ export default {
           900: '#151515',
         }
       },
+      // Native system fonts: SF Pro on iPhone, Roboto on Android, Segoe UI on Windows.
+      // Nothing to download, so text renders instantly and offline.
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif']
+        sans: ['-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'Helvetica', 'Arial', 'sans-serif']
       },
       spacing: {
-        safe: 'env(safe-area-inset-bottom)',
-        'safe-top': 'env(safe-area-inset-top)',
+        safe: 'var(--sab)',
+        'safe-top': 'var(--sat)',
+        'safe-left': 'var(--sal)',
+        'safe-right': 'var(--sar)',
+        'app-bar': 'var(--app-bar-h)',
+        'bottom-nav': 'var(--bottom-nav-h)',
+      },
+      // One layering order for the whole app (mirrors the --z-* CSS variables).
+      zIndex: {
+        sticky: '20',
+        appbar: '25',
+        nav: '30',
+        fab: '35',
+        backdrop: '40',
+        sheet: '50',
+        popover: '55',
+        toast: '60',
+        skip: '100',
+      },
+      transitionTimingFunction: {
+        standard: 'cubic-bezier(0.2, 0, 0, 1)',
+        emphasized: 'cubic-bezier(0.3, 0, 0, 1)',
       },
       borderRadius: {
         'xl': '20px',
